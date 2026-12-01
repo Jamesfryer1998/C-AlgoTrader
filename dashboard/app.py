@@ -165,7 +165,7 @@ LOADED = "LOADED"
 ALL_STRATEGIES = "ALL STRATEGIES"
 TRADE_PICKS = "trade-picks"   # each saved run's "Trade these" button: {"type": TRADE_PICKS, "run": its folder}
 RESTART_LATER = "later"       # TRADE THESE's other choice: the running trader switches once it's closed and flat
-AUTO_TRADE_LABEL = "TRADE THE WEEKEND SCREEN'S PICKS AND RESTART THE TRADER WHEN IT FINISHES"
+AUTO_TRADE_LABEL = "USE PICKS"   # trade the weekend screen's picks and restart the trader when it finishes
 
 
 def trade_picks_button(run: str) -> html.Button:
@@ -229,7 +229,7 @@ def picks_tab() -> html.Div:
                  "Every run is kept, numbered (#id), and can be named; pick one from the list or search for it. "
                  "TRADE THESE makes a run's picks the trader's portfolio (saved as data/portfolio.json, so "
                  "deploys don't undo it): restart the trader to trade them now, or a running one switches once "
-                 "the market's closed and it holds nothing. With the box under Picks runs ticked, the weekend "
+                 "the market's closed and it holds nothing. With USE PICKS (under Picks runs) ticked, the weekend "
                  "screen's picks are traded as soon as they're saved and a running trader is restarted onto them "
                  "(not if it holds stocks they don't trade: it then switches once it holds nothing; a stopped "
                  "trader stays stopped). config/strategy.json itself is never changed.",

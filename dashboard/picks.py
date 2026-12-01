@@ -13,7 +13,7 @@ which the trader uses instead of config/strategy.json's portfolio (deploys repla
 touch data/): a running trader switches once the market's closed and it's flat, or straight away if it's restarted.
 "Back to config/strategy.json" removes it.
 
-With the Picks tab's "trade the weekend's picks" box ticked (data/picks/auto_trade.json), the weekend screen's run
+With the Picks tab's USE PICKS box ticked (data/picks/auto_trade.json), the weekend screen's run
 is traded as soon as it's saved, and a running trader is restarted onto it (end_of_day.py).
 """
 
