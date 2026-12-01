@@ -4,9 +4,9 @@ The backtest starts as the live account did that day (its equity at the first mi
 carried in, as the Backtest vs live tab's RUN BACKTEST does), so the two can be compared the next morning.
 
 Each traded day's week's picks (picks.py) are backtested on it too, and at the weekend the weekly screen that
-makes them is started. With the Picks tab's USE PICKS box ticked, its picks are traded once they're saved: a running trader
-is restarted onto them (the market's closed), unless it holds stocks they don't trade, which a restarted trader
-wouldn't manage; then it switches by itself once it holds nothing. A stopped trader is left stopped.
+makes them is started. With the Picks tab's USE PICKS box ticked, its picks are traded once they're saved:
+a running trader is restarted onto them (the market's closed), unless it holds stocks they don't trade, which a
+restarted trader wouldn't manage; then it switches by itself once it holds nothing. A stopped trader is left stopped.
 
 It runs inside the dashboard (on the home server, the dashboard's service is always up), checking once a
 minute. A day is due once its bars are all in at Alpaca (the free data is 16 minutes behind the close) and it
