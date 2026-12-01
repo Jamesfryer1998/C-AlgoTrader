@@ -187,3 +187,35 @@ def test_the_strategies_the_screen_can_tune(project):
     (project.root / picks.SCREEN_SETTINGS).write_text(json.dumps(
         {"minute": {"strategies": {"RSI": {}, "SCALP": {}}}}))
     assert picks.screen_strategies(project) == ["RSI", "SCALP"]
+
+
+def test_the_auto_trade_box_is_remembered(project):
+    assert not picks.auto_trade_on(project)                            # unticked until it's ticked
+    picks.set_auto_trade(project, True)
+    picks.note_auto_trade(project, "The trader will trade the picks. Restarting")
+    assert picks.auto_trade_on(project)
+    assert picks.last_auto_trade(project).endswith("The trader will trade the picks. Restarting")
+    picks.set_auto_trade(project, False)
+    assert not picks.auto_trade_on(project) and picks.last_auto_trade(project)   # what it last did stays
+    assert picks.saved_runs(project) == []                             # the setting isn't a run
+
+
+def test_a_screen_hands_its_saved_run_on(project):
+    install_fake_screen(project)
+    screen = picks.ScreenControl(project)
+    handed = []
+    screen.run(then=handed.append)
+    assert wait_for(lambda: not screen.running())
+    assert handed == picks.saved_runs(project)
+
+
+def test_a_failing_hand_on_doesnt_fail_the_screen(project):
+    install_fake_screen(project)
+    screen = picks.ScreenControl(project)
+
+    def broken(run):
+        raise RuntimeError("no")
+
+    screen.run(then=broken)
+    assert wait_for(lambda: not screen.running())
+    assert screen.progress().state == picks.FINISHED and len(picks.saved_runs(project)) == 1

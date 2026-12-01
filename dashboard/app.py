@@ -165,6 +165,7 @@ LOADED = "LOADED"
 ALL_STRATEGIES = "ALL STRATEGIES"
 TRADE_PICKS = "trade-picks"   # each saved run's "Trade these" button: {"type": TRADE_PICKS, "run": its folder}
 RESTART_LATER = "later"       # TRADE THESE's other choice: the running trader switches once it's closed and flat
+AUTO_TRADE_LABEL = "TRADE THE WEEKEND SCREEN'S PICKS AND RESTART THE TRADER WHEN IT FINISHES"
 
 
 def trade_picks_button(run: str) -> html.Button:
@@ -199,7 +200,9 @@ def picks_runs() -> html.Div:
                                debounce=False, className="day-picker run-name"),
                      key("SAVE NAME", "picks-run-name-save", views.MUTED),
                      html.Span(id="picks-run-named", className="muted")], className="controls")
-    return html.Div([choose, html.Div(id="picks-table"), name])
+    auto = html.Div([dbc.Checkbox(id="auto-trade", label=AUTO_TRADE_LABEL, value=False, className="auto-trade"),
+                     html.Span(id="auto-trade-last", className="muted")], className="controls")
+    return html.Div([choose, html.Div(id="picks-table"), name, auto])
 
 
 def picks_tab() -> html.Div:
@@ -226,7 +229,10 @@ def picks_tab() -> html.Div:
                  "Every run is kept, numbered (#id), and can be named; pick one from the list or search for it. "
                  "TRADE THESE makes a run's picks the trader's portfolio (saved as data/portfolio.json, so "
                  "deploys don't undo it): restart the trader to trade them now, or a running one switches once "
-                 "the market's closed and it holds nothing. config/strategy.json itself is never changed.",
+                 "the market's closed and it holds nothing. With the box under Picks runs ticked, the weekend "
+                 "screen's picks are traded as soon as they're saved and a running trader is restarted onto them "
+                 "(not if it holds stocks they don't trade: it then switches once it holds nothing; a stopped "
+                 "trader stays stopped). config/strategy.json itself is never changed.",
                  className="empty"),
     ], id="picks-tab", style={"display": "none"})
 
@@ -651,6 +657,16 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
     def picks_run_name(run):
         """The name field shows the chosen run's name, ready to change."""
         return picks.run_name(project, run) if run else ""
+
+    @app.callback(Output("auto-trade", "value"), Output("auto-trade-last", "children"),
+                  Input("tabs", "active_tab"), Input("slow", "n_intervals"), Input("auto-trade", "value"))
+    def auto_trade(active, _, ticked):
+        """The tick box: trade the weekend screen's picks and restart the trader once they're saved."""
+        if ctx.triggered_id == "auto-trade":
+            picks.set_auto_trade(project, bool(ticked))
+        elif active != PICKS:
+            return no_update, no_update
+        return picks.auto_trade_on(project), picks.last_auto_trade(project)
 
     @app.callback(Output("picks-stats", "children"), Output("picks-pnl", "figure"), Output("picks-table", "children"),
                   Output("picks-run", "children"), Output("current-picks", "children"),

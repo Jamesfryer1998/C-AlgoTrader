@@ -4,7 +4,9 @@ The backtest starts as the live account did that day (its equity at the first mi
 carried in, as the Backtest vs live tab's RUN BACKTEST does), so the two can be compared the next morning.
 
 Each traded day's week's picks (picks.py) are backtested on it too, and at the weekend the weekly screen that
-makes them is started.
+makes them is started. With the Picks tab's box ticked, its picks are traded once they're saved: a running trader
+is restarted onto them (the market's closed), unless it holds stocks they don't trade, which a restarted trader
+wouldn't manage; then it switches by itself once it holds nothing. A stopped trader is left stopped.
 
 It runs inside the dashboard (on the home server, the dashboard's service is always up), checking once a
 minute. A day is due once its bars are all in at Alpaca (the free data is 16 minutes behind the close) and it
@@ -85,7 +87,7 @@ class EndOfDayBacktests:
         """Start the next due job, if none is running. Returns its name."""
         if self.screen and not self.screen.running() and picks.weekend_screen_due(self.project, now):
             print("Weekly screen for next week's picks", flush=True)
-            self.screen.run()
+            self.screen.run(then=self.trade_weekend_picks)
             return "weekly screen"
         if any(job.state == RUNNING for job in self.control.jobs.values()):
             return None
@@ -107,6 +109,25 @@ class EndOfDayBacktests:
             self.control.run_backtest(day, start, name)
             return name
         return None
+
+    def trade_weekend_picks(self, run: str) -> str | None:
+        """The weekend screen saved `run`: if the box is ticked, trade it and restart the trader onto it.
+        Returns what happened, or None with the box unticked."""
+        if not picks.auto_trade_on(self.project):
+            return None
+        done = picks.trade_picks(self.project, run)
+        if picks.loaded_run(self.project) != run:
+            pass                                                   # couldn't read the picks: nothing to restart for
+        elif not self.control.running_pid():
+            done += ". The trader's stopped, so it's left stopped: its next Start trades them"
+        elif left := picks.held_outside(self.project, picks.picks_portfolio(self.project, run) or []):
+            done += (f". Not restarted: it holds {', '.join(left)}, which these picks don't trade, so it switches "
+                     f"by itself once it holds nothing")
+        else:
+            done += ". " + self.control.restart()
+        picks.note_auto_trade(self.project, done)
+        print(f"Weekend picks {run}: {done}", flush=True)
+        return done
 
     def _picks_start(self, day: str) -> BacktestStart:
         """The week's picks on `day`, from the live account's money that morning, flat (they start fresh)."""

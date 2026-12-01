@@ -27,12 +27,30 @@ class FakeControl:
 class FakeScreen:
     def __init__(self):
         self.runs = 0
+        self.then = None
 
     def running(self):
         return False
 
-    def run(self):
+    def run(self, then=None):
         self.runs += 1
+        self.then = then
+
+
+class FakeTrader(FakeControl):
+    """TraderControl with a live trader that's running (or not), recording restarts instead of doing them."""
+
+    def __init__(self, running: bool):
+        super().__init__()
+        self.running = running
+        self.restarts = 0
+
+    def running_pid(self):
+        return 4321 if self.running else None
+
+    def restart(self):
+        self.restarts += 1
+        return "Restarting"
 
 
 def traded(project, *days):
@@ -130,3 +148,43 @@ def test_the_weekly_screen_starts_at_the_weekend_once(project):
     saved_picks(project, "2026-11-14")
     assert not picks.weekend_screen_due(project, datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc))   # done
     assert picks.weekend_screen_due(project, datetime(2026, 11, 21, 7, 0, tzinfo=timezone.utc))        # next week
+
+
+def weekend_with_the_box(project, ticked: bool, trader_running: bool = True):
+    """The weekend screen started by the scheduler, then its run saved, with the box ticked or not."""
+    screen, control = FakeScreen(), FakeTrader(trader_running)
+    backtests = end_of_day.EndOfDayBacktests(project, control, screen)
+    picks.set_auto_trade(project, ticked)
+    assert backtests.check(datetime(2026, 11, 14, 7, 0, tzinfo=timezone.utc)) == "weekly screen"
+    saved_picks(project, "2026-11-14-1")
+    return screen, control
+
+
+def test_unticked_the_weekend_picks_are_only_saved(project):
+    screen, control = weekend_with_the_box(project, ticked=False)
+    assert screen.then("2026-11-14-1") is None
+    assert picks.loaded_run(project) is None and control.restarts == 0
+    assert picks.last_auto_trade(project) == ""
+
+
+def test_ticked_the_weekend_picks_are_traded_and_the_trader_restarted(project):
+    screen, control = weekend_with_the_box(project, ticked=True)
+    done = screen.then("2026-11-14-1")
+    assert picks.loaded_run(project) == "2026-11-14-1" and control.restarts == 1
+    assert done.endswith("Restarting") and done in picks.last_auto_trade(project)
+
+
+def test_ticked_a_stopped_trader_is_left_stopped(project):
+    screen, control = weekend_with_the_box(project, ticked=True, trader_running=False)
+    done = screen.then("2026-11-14-1")
+    assert picks.loaded_run(project) == "2026-11-14-1" and control.restarts == 0
+    assert "left stopped" in done
+
+
+def test_ticked_a_trader_holding_other_stocks_isnt_restarted(project):
+    project.live_records.mkdir(parents=True, exist_ok=True)
+    (project.live_records / records.POSITIONS_FILE).write_text("ticker,quantity,avg_price\nPEP,3,170\n")
+    screen, control = weekend_with_the_box(project, ticked=True)
+    done = screen.then("2026-11-14-1")
+    assert picks.loaded_run(project) == "2026-11-14-1" and control.restarts == 0   # it switches once flat
+    assert "PEP" in done and "Not restarted" in done
