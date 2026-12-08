@@ -9,6 +9,7 @@
     rebalance rebalance_app does trading ahead of 60/40 funds' month-end rebalancing pay?   config/rebalance.json
     grid      grid_app      does buying after big down days and selling after big up days beat holding?   config/grid.json
     timing_stocks  timing_stocks_app  the timing search on hundreds of stocks: does any rule beat holding?   config/timing_stocks.json
+    overnight overnight_app does holding through the 23/5 night, or trading the live rules in it, pay?   config/overnight.json
 
     RUN RESEARCH      the app: downloads what it hasn't got, backtests the development and validation years and
                       saves data/<study>/report.json
@@ -64,8 +65,10 @@ REBALANCE = Study("rebalance", "Month-end rebalancing", "build/app/rebalance_app
 GRID = Study("grid", "Buying drops, selling pops", "build/app/grid_app", "grid", "grid.log")
 TIMING_STOCKS = Study("timing_stocks", "Market timing search: many stocks", "build/app/timing_stocks_app", "timing_stocks",
                       "timing_stocks.log")
+OVERNIGHT = Study("overnight", "Overnight: the 23/5 night session", "build/app/overnight_app", "overnight",
+                  "overnight.log")
 STUDIES = {study.key: study for study in (MORNING, PAIRS, SWING, INTRADAY, TIMING, TIMING_STOCKS, MOMENTUM, REBALANCE,
-                                         GRID)}
+                                         GRID, OVERNIGHT)}
 
 
 @dataclass

@@ -300,6 +300,14 @@ MorningData::writeMinutes(const std::string& path, const BarsBySymbol& bars, con
 MorningData::BarsBySymbol
 MorningData::minuteBars(const std::string& day, const std::vector<std::string>& symbols)
 {
+    std::time_t open = MarketTime::nextRegularOpen(MarketTime::parseDate(day));
+    return minuteBarsBetween(day, symbols, open, MarketTime::regularCloseAfter(open));
+}
+
+MorningData::BarsBySymbol
+MorningData::minuteBarsBetween(const std::string& day, const std::vector<std::string>& symbols, std::time_t from,
+                               std::time_t to)
+{
     std::string path = minutePath(day);
     std::vector<std::string> asked;
     BarsBySymbol bars = readMinutes(path, asked);
@@ -311,10 +319,8 @@ MorningData::minuteBars(const std::string& day, const std::vector<std::string>& 
     if (missing.empty() || offline)
         return bars;
 
-    std::time_t open = MarketTime::nextRegularOpen(MarketTime::parseDate(day));
-    std::time_t close = MarketTime::regularCloseAfter(open);
     bool ok = false;
-    BarsBySymbol fetched = alpaca.fetch(missing, AlpacaApi::ONE_MINUTE, utcOf(open), utcOf(close - ONE_SECOND),
+    BarsBySymbol fetched = alpaca.fetch(missing, AlpacaApi::ONE_MINUTE, utcOf(from), utcOf(to - ONE_SECOND),
                                         MINUTE_SYMBOLS_PER_REQUEST, ok);
     requests += (missing.size() + MINUTE_SYMBOLS_PER_REQUEST - 1) / MINUTE_SYMBOLS_PER_REQUEST;
     for (auto& [symbol, list] : fetched)

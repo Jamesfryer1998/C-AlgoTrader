@@ -53,6 +53,10 @@ class MorningData
         // asked for again, even if Alpaca had nothing for them.
         BarsBySymbol minuteBars(const std::string& day, const std::vector<std::string>& symbols);
 
+        // 1-minute bars from `from` to `to` (UTC), saved as `day`'s, the same way: overnight_app's nights
+        BarsBySymbol minuteBarsBetween(const std::string& day, const std::vector<std::string>& symbols,
+                                       std::time_t from, std::time_t to);
+
         // How many requests went to Alpaca (each batch counts once, not its pages)
         size_t downloads() const { return requests; }
 

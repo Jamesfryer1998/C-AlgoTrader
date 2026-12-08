@@ -12,6 +12,7 @@ add_executable(timing_stocks_app timing_stocks.cpp)
 add_executable(momentum_app momentum.cpp)
 add_executable(rebalance_app rebalance.cpp)
 add_executable(grid_app grid.cpp)
+add_executable(overnight_app overnight.cpp)
 
 target_link_libraries(algo_trader_app
     live_lib
@@ -79,6 +80,11 @@ target_link_libraries(rebalance_app
 
 target_link_libraries(grid_app
     grid_lib
+    util_lib
+    nlohmann_json)
+
+target_link_libraries(overnight_app
+    overnight_lib
     util_lib
     nlohmann_json)
 

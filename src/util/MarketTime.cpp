@@ -277,3 +277,20 @@ MarketTime::isRegularSession(const std::string& newYorkDateTime)
     int minute = minuteOfDay(newYorkDateTime);
     return minute >= OPEN_MINUTE && minute < CLOSE_MINUTE;
 }
+
+int
+MarketTime::minuteOfClock(const std::string& hoursAndMinutes)
+{
+    const std::string anyDay = "2000-01-01 ";
+    return minuteOfDay(anyDay + hoursAndMinutes);
+}
+
+std::time_t
+MarketTime::atNewYorkMinute(const std::string& date, int minute)
+{
+    std::time_t midnight = parseDate(date);
+    if (midnight < 0)
+        return -1;
+    std::time_t local = midnight + minute * SECONDS_PER_MINUTE;
+    return local + newYorkOffset(local);
+}
