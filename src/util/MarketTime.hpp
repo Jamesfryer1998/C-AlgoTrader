@@ -17,6 +17,7 @@ namespace MarketTime
 {
     constexpr std::time_t SECONDS_PER_HOUR = 60 * 60;
     constexpr std::time_t SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR;
+    constexpr int MINUTES_PER_DAY = 24 * 60;
 
     // Regular trading hours in New York, as minutes since midnight
     constexpr int OPEN_MINUTE = 9 * 60 + 30;   // 09:30
@@ -70,6 +71,13 @@ namespace MarketTime
 
     // Minutes since midnight -> "HH:MM"
     std::string clock(int minute);
+
+    // "HH:MM" -> minutes since midnight (-1 if unreadable)
+    int minuteOfClock(const std::string& hoursAndMinutes);
+
+    // The moment New York's clock shows `minute` (minutes since midnight) on "YYYY-MM-DD", as UTC. A negative
+    // minute is the evening before: -240 is 20:00 the day before. -1 if the date is unreadable.
+    std::time_t atNewYorkMinute(const std::string& date, int minute);
 
     // Is a New York "YYYY-MM-DD HH:MM:SS" inside regular hours 09:30-15:59?
     bool isRegularSession(const std::string& newYorkDateTime);

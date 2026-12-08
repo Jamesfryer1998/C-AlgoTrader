@@ -12,6 +12,9 @@ Nothing here changes config/strategy.json. To trade a run's picks, "Trade these"
 which the trader uses instead of config/strategy.json's portfolio (deploys replace config/ from the repo, but never
 touch data/): a running trader switches once the market's closed and it's flat, or straight away if it's restarted.
 "Back to config/strategy.json" removes it.
+
+With the Picks tab's USE PICKS box ticked (data/picks/auto_trade.json), the weekend screen's run
+is traded as soon as it's saved, and a running trader is restarted onto it (end_of_day.py).
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -61,6 +66,9 @@ SCREEN_SETTINGS = "config/screen.json"
 WEEKLY_GRIDS = "minute"                  # the screen.json section whose strategies the weekly screen tunes
 STRATEGIES = "--strategies"
 SCREEN_NICENESS = 10                     # a lower CPU priority, so a screen run in trading hours never slows the trader
+AUTO_TRADE_FILE = "auto_trade.json"      # under data/picks/: {"on": true, "last": "...", "at": "..."}
+AUTO_TRADE_ON, AUTO_TRADE_LAST, AUTO_TRADE_AT = "on", "last", "at"
+UTC_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 # ---------- Saved runs ----------
@@ -262,8 +270,8 @@ def trade_picks(project: Project, run: str) -> str:
     portfolio = picks_portfolio(project, run)
     if not portfolio:
         return f"Can't read the picks from {run}"
-    saved = {SOURCE: picks_source(run_label(project, run)), CHOSEN_AT: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             RUN: run, PORTFOLIO: portfolio}
+    saved = {SOURCE: picks_source(run_label(project, run)),
+             CHOSEN_AT: datetime.now(timezone.utc).strftime(UTC_STAMP), RUN: run, PORTFOLIO: portfolio}
     path = chosen_portfolio_file(project)
     partial = path.with_suffix(".partial")
     partial.write_text(json.dumps(saved, indent=2))
@@ -275,6 +283,48 @@ def trade_config(project: Project) -> str:
     """Go back to config/strategy.json's portfolio from the trader's next Start."""
     chosen_portfolio_file(project).unlink(missing_ok=True)
     return f"The trader will trade {CONFIG_PORTFOLIO}'s portfolio"
+
+
+# ---------- Trading the weekend's picks by themselves ----------
+
+def auto_trade_file(project: Project) -> Path:
+    return picks_root(project) / AUTO_TRADE_FILE
+
+
+def _auto_trade_settings(project: Project) -> dict:
+    try:
+        settings = json.loads(auto_trade_file(project).read_text())
+        return settings if isinstance(settings, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_auto_trade_settings(project: Project, settings: dict) -> None:
+    path = auto_trade_file(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings))
+
+
+def auto_trade_on(project: Project) -> bool:
+    """Is the box ticked: trade the weekend screen's picks, and restart the trader, once they're saved?"""
+    return bool(_auto_trade_settings(project).get(AUTO_TRADE_ON))
+
+
+def set_auto_trade(project: Project, on: bool) -> None:
+    _save_auto_trade_settings(project, {**_auto_trade_settings(project), AUTO_TRADE_ON: bool(on)})
+
+
+def note_auto_trade(project: Project, what: str) -> None:
+    """Remember what the last automatic trade of the weekend's picks did, for the Picks tab."""
+    _save_auto_trade_settings(project, {**_auto_trade_settings(project), AUTO_TRADE_LAST: what,
+                                        AUTO_TRADE_AT: datetime.now(timezone.utc).strftime(UTC_STAMP)})
+
+
+def last_auto_trade(project: Project) -> str:
+    """"Last time (2026-11-28T07:40:00Z): ..." or "" if the weekend's picks have never been traded by themselves."""
+    settings = _auto_trade_settings(project)
+    last = settings.get(AUTO_TRADE_LAST)
+    return f"Last time ({settings.get(AUTO_TRADE_AT, '?')}): {last}" if last else ""
 
 
 # ---------- Running the screen ----------
@@ -334,8 +384,9 @@ class ScreenControl:
     def running(self) -> bool:
         return self.process_running or self.progress().state == SCREENING
 
-    def run(self, strategies: list[str] | None = None) -> str:
-        """Start a screen now, of every strategy or just `strategies`. Returns what happened."""
+    def run(self, strategies: list[str] | None = None, then: Callable[[str], None] | None = None) -> str:
+        """Start a screen now, of every strategy or just `strategies`; `then` is given the saved run's folder name
+        once its picks are saved. Returns what happened."""
         with self.lock:
             if self.running():
                 return "A screen is already running"
@@ -344,10 +395,10 @@ class ScreenControl:
                 return f"Not built yet: {app} is missing"
             self.process_running = True
             self.last_error = ""
-        threading.Thread(target=self._screen, args=(app, strategies or []), daemon=True).start()
+        threading.Thread(target=self._screen, args=(app, strategies or [], then), daemon=True).start()
         return f"Screening {' + '.join(strategies)} started" if strategies else "Screening started"
 
-    def _screen(self, app: Path, strategies: list[str]) -> None:
+    def _screen(self, app: Path, strategies: list[str], then: Callable[[str], None] | None) -> None:
         self.results.mkdir(parents=True, exist_ok=True)
         log = self.results / LOG_FILE
         command = [str(app), WEEKLY, TOP, str(TOP_PICKS), THREADS, str(os.cpu_count() or 1)]
@@ -365,7 +416,9 @@ class ScreenControl:
             if done.returncode != 0 or not (self.results / PICKS_PORTFOLIO).exists():
                 self.last_error = f"screen_app stopped with code {done.returncode}: see {log}"
             else:
-                self.save_run(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                saved = self.save_run(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                if then:
+                    _after_saving(then, saved.name)
         except (OSError, subprocess.SubprocessError) as error:
             self.last_error = str(error)
         finally:
@@ -381,6 +434,14 @@ class ScreenControl:
                 shutil.copy2(self.results / name, folder / name)
         _save_details(self.project, folder.name, {RUN_ID: number, RUN_NAME: ""})
         return folder
+
+
+def _after_saving(then: Callable[[str], None], run: str) -> None:
+    """What's done with a saved run mustn't make the screen itself look failed."""
+    try:
+        then(run)
+    except Exception:
+        traceback.print_exc()
 
 
 def _lower_priority() -> None:
