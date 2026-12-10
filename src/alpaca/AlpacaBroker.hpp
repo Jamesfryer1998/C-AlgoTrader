@@ -1,9 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <ctime>
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <nlohmann/json.hpp>
 #include "AlpacaClient.hpp"
@@ -22,6 +24,12 @@ using json = nlohmann::json;
  *   "trading_url": "https://paper-api.alpaca.markets"  -> paper trading (fake money)
  *                  "https://api.alpaca.markets"        -> live trading (real money)
  *   "dry_run": true  -> print the order instead of sending it
+ *
+ * Config "around_the_clock" (the dashboard's 23/5 box, see LiveTrader): with "on", an order sent outside regular
+ * hours (09:30-16:00 New York) goes as Alpaca's extended hours want it: a limit order (limit_percent past the
+ * last price, so it crosses the spread), extended_hours, no bracket (Alpaca only runs stop losses in regular
+ * hours: LiveTrader watches them itself then). One still unfilled after cancel_unfilled_after_seconds is cancelled,
+ * so a night order can't fill hours later at a price nobody chose.
  *
  * The "test" data feed always runs as a dry run, because its symbol (FAKEPACA) can't be traded.
  */
@@ -88,6 +96,13 @@ class AlpacaBroker : public BrokerBase
         // Empty if nothing remains.
         static json buildProtectionJson(const Order& exitOrder);
 
+        // The body for an order sent outside regular hours with around_the_clock on: a day limit order
+        // limitPercent past the order's price (up for a buy, down for a sell), extended_hours, no bracket
+        static json buildExtendedHoursJson(const Order& order, double limitPercent);
+
+        // Is now outside regular hours, with around_the_clock on? (Orders then go as buildExtendedHoursJson.)
+        bool sendsExtendedHoursOrders() const;
+
         // Alpaca statuses that mean an order is still working (not filled, cancelled, rejected or expired)
         static bool isWorkingStatus(const std::string& status);
 
@@ -110,5 +125,20 @@ class AlpacaBroker : public BrokerBase
         void cancelProtection(const std::string& ticker, bool lookUp = false);
         void rememberProtection(const std::string& ticker, const json& reply);
         int sendExit(Order& order, json body);
+
+        // around_the_clock: on, how far past the price limits go, and the extended-hours orders still waiting
+        bool aroundTheClock = false;
+        double extendedLimitPercent = 0;
+        std::chrono::seconds cancelUnfilledAfter{0};
+        struct WaitingOrder
+        {
+            std::string id;
+            std::chrono::steady_clock::time_point sent;
+        };
+        std::map<std::string, WaitingOrder> extendedOrders;   // ticker -> its latest extended-hours order
+        std::mutex extendedOrdersLock;                         // sent on the feed's thread, checked on the main one
+        void rememberExtendedOrder(const std::string& ticker);
+        std::chrono::steady_clock::time_point lastStaleCheck;
+        void cancelUnfilledExtendedOrders();
         HttpResult counted(HttpResult result);   // one more request to this order, and its connect time
 };

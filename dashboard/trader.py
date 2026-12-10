@@ -10,6 +10,7 @@ dashboard is closed, and the dashboard finds it again from the process id in its
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -31,6 +32,9 @@ CAPITAL = "--capital"
 POSITIONS = "--positions"   # KO:10@58.2000,PEP:-5@170.1000
 PORTFOLIO = "--portfolio"   # another portfolio file instead of config/strategy.json's
 RECORDS = "--records"       # where under data/ the backtest's records go
+AROUND_THE_CLOCK_FILE = "around_the_clock.json"   # under data/: the 23/5 box, {"on": true}; read when the trader starts
+AROUND_THE_CLOCK_ON = "on"
+AROUND_THE_CLOCK_RUN = "around_the_clock"         # status.json's "run": did this run start with 23/5 on?
 
 
 def is_trader_process(pid: int) -> bool:
@@ -84,6 +88,25 @@ class BacktestJob:
     state: str = "running"     # running / done / failed
     output: str = ""
     started: float = field(default_factory=time.time)
+
+
+def around_the_clock_on(project: Project) -> bool:
+    """Is the 23/5 box ticked (for the trader's next start)?"""
+    try:
+        return bool(json.loads((project.data_root / AROUND_THE_CLOCK_FILE).read_text()).get(AROUND_THE_CLOCK_ON))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def set_around_the_clock(project: Project, on: bool) -> None:
+    project.data_root.mkdir(parents=True, exist_ok=True)
+    (project.data_root / AROUND_THE_CLOCK_FILE).write_text(json.dumps({AROUND_THE_CLOCK_ON: bool(on)}))
+
+
+def running_around_the_clock(status: dict) -> bool | None:
+    """Did the running trader start with 23/5 on? None if no run has said."""
+    run = (status or {}).get("run") or {}
+    return bool(run[AROUND_THE_CLOCK_RUN]) if AROUND_THE_CLOCK_RUN in run else None
 
 
 class TraderControl:

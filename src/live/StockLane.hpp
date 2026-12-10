@@ -55,6 +55,11 @@ class StockLane
 
         std::string describeRisk() const { return risk->describe(); }
 
+        // The stop loss and take profit (percent of the entry) its first active strategy sets, 0 if none: what
+        // the 23/5 trader watches itself outside regular hours, when Alpaca won't run them
+        float stopLossPercent() const;
+        float takeProfitPercent() const;
+
         // Each strategy's trigger levels after the last decision, for the table
         std::vector<StrategyBase::DecisionLevels> decisionLevels() const { return engine.decisionLevels(); }
 

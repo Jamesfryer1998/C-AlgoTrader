@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from dashboard import records
+from dashboard import records, trader
 from dashboard.trader import BacktestStart, TraderControl, is_trader_process
 
 FAKE_TRADER = """#!/usr/bin/env python3
@@ -147,3 +147,18 @@ def test_a_backtest_can_start_with_the_live_accounts_money_and_positions(control
     job = control.run_backtest("2026-10-29", start)
     assert wait_for(lambda: job.state != "running")
     assert "backtested 2026-10-29 --quiet --capital 99012.50 --positions KO:10@58.2000,PEP:-5@170.1000" in job.output
+
+
+def test_the_23_5_box_is_saved_for_the_next_start(project):
+    assert not trader.around_the_clock_on(project)              # off until it's ticked
+    trader.set_around_the_clock(project, True)
+    assert trader.around_the_clock_on(project)
+    assert json.loads((project.data_root / trader.AROUND_THE_CLOCK_FILE).read_text()) == {"on": True}
+    trader.set_around_the_clock(project, False)
+    assert not trader.around_the_clock_on(project)
+
+
+def test_what_the_running_trader_started_with(project):
+    assert trader.running_around_the_clock({}) is None           # no run has said (an older trader)
+    assert trader.running_around_the_clock({"run": {"around_the_clock": True}}) is True
+    assert trader.running_around_the_clock({"run": {"around_the_clock": False}}) is False

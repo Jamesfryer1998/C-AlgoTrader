@@ -23,6 +23,7 @@ from dash import ALL, ClientsideFunction, Dash, Input, Output, State, ctx, dcc, 
 from . import comparison, metrics, picks, records, report, research, server, views
 from .end_of_day import EndOfDayBacktests
 from .project import Project
+from . import trader
 from .trader import TraderControl
 
 HOST = "127.0.0.1"   # this computer only
@@ -165,6 +166,12 @@ LOADED = "LOADED"
 ALL_STRATEGIES = "ALL STRATEGIES"
 TRADE_PICKS = "trade-picks"   # each saved run's "Trade these" button: {"type": TRADE_PICKS, "run": its folder}
 RESTART_LATER = "later"       # TRADE THESE's other choice: the running trader switches once it's closed and flat
+AROUND_THE_CLOCK_LABEL = "23/5"   # trade outside regular hours too (the trader reads it when it starts)
+AROUND_THE_CLOCK_HELP = ("23/5: also trade 20:00-04:00 and the early and late hours. Orders outside 09:30-16:00 are "
+                         "extended-hours limit orders (cancelled if not filled in 2 minutes); night prices come from "
+                         "Alpaca's free overnight quotes; positions are held overnight and closed at Friday's close "
+                         "(or before a holiday); the trader runs stop losses and targets itself outside regular "
+                         "hours. Takes effect at the next START.")
 AUTO_TRADE_LABEL = "USE PICKS"   # trade the weekend screen's picks and restart the trader when it finishes
 
 
@@ -290,7 +297,9 @@ def layout() -> html.Div:
         html.Div([html.Div(segments([html.Span(TITLE.upper(), className="brand"), html.Span(id="mode"),
                                      html.Span(id="state"), html.Span(id="market"), html.Span(id="clock-ny"),
                                      html.Span(id="clock-local")]), className="bar-left"),
-                  html.Div([key("START", "start", views.POSITIVE), key("STOP", "stop", views.MUTED),
+                  html.Div([html.Div(dbc.Checkbox(id="around-the-clock", label=AROUND_THE_CLOCK_LABEL, value=False,
+                                                  className="around-the-clock"), id="around-the-clock-box"),
+                            key("START", "start", views.POSITIVE), key("STOP", "stop", views.MUTED),
                             key("FLATTEN", "flatten", views.NEGATIVE)], className="bar-keys")], className="bar-line"),
         html.Div(id="kpis", className="bar-line kpi-line"),
     ], className="status-bar")
@@ -439,8 +448,23 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
         if ctx.triggered_id != "start":
             return False, no_update, no_update
         warning = "This account trades REAL MONEY. " if project.is_real_money else ""
-        body = f"{warning}Start the trader ({project.describe_mode()}), as config/general.json says?"
+        hours = ("23/5 is ON: it also trades outside regular hours and holds positions overnight. "
+                 if trader.around_the_clock_on(project) else "")
+        body = f"{warning}{hours}Start the trader ({project.describe_mode()}), as config/general.json says?"
         return True, body, f"key {views.NEGATIVE if project.is_real_money else views.POSITIVE}"
+
+    @app.callback(Output("around-the-clock", "value"), Output("around-the-clock-box", "title"),
+                  Input("slow", "n_intervals"), Input("around-the-clock", "value"))
+    def around_the_clock(_, ticked):
+        """The 23/5 box: saved for the trader's next start; its tooltip says if the running trader differs."""
+        if ctx.triggered_id == "around-the-clock":
+            trader.set_around_the_clock(project, bool(ticked))
+        on = trader.around_the_clock_on(project)
+        running = trader.running_around_the_clock(records.status(project.live_records)) if control.running_pid() \
+            else None
+        differs = "" if running is None or running == on else \
+            f" The running trader started with 23/5 {'ON' if running else 'OFF'}: restart it to change that."
+        return on, AROUND_THE_CLOCK_HELP + differs
 
     @app.callback(Output("flatten-modal", "is_open"),
                   Input("flatten", "n_clicks"), Input("flatten-cancel", "n_clicks"),

@@ -10,6 +10,8 @@
 #include <thread>
 #include "../alpaca/AlpacaApi.hpp"
 #include "../alpaca/AlpacaStream.hpp"
+#include "../alpaca/OvernightQuoteBars.hpp"
+#include "AroundTheClockFeed.hpp"
 #include "BacktestDownloader.hpp"
 #include "StartupSummary.hpp"
 #include "../backtest/BacktestStream.hpp"
@@ -60,6 +62,26 @@ namespace
     const float FLATTEN_PROTECTION_PERCENT = 5;
     const std::string FLATTEN_STRATEGY = "flatten";
 
+    // 23/5: the dashboard's box ({"on": true} in data/), and the config section the broker and night feed read
+    const std::string AROUND_THE_CLOCK_FILE = "around_the_clock.json";
+    const std::string AROUND_THE_CLOCK = "around_the_clock";
+    const std::string AROUND_THE_CLOCK_ON = "on";
+    const std::string AROUND_THE_CLOCK_LABEL = "23/5";
+    const std::string STOP_LOSS_STRATEGY = "stop_loss";      // the trader's own stop loss / take profit at night
+    const std::string TAKE_PROFIT_STRATEGY = "take_profit";
+    const int FRIDAY = 5;
+    const double PERCENT = 100.0;
+    const std::time_t ONE_DAY = 24 * 60 * 60;
+
+    bool aroundTheClockChosen(const std::string& dataRoot)
+    {
+        std::ifstream file(dataRoot + AROUND_THE_CLOCK_FILE);
+        if (!file)
+            return false;
+        json chosen = json::parse(file, nullptr, false);
+        return chosen.is_object() && chosen.value(AROUND_THE_CLOCK_ON, false);
+    }
+
     double millisecondsSince(std::chrono::steady_clock::time_point start)
     {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -76,6 +98,9 @@ LiveTrader::LiveTrader(const json& config, const LiveOptions& options, const std
       tracker(this->config.value(STARTING_CAPITAL_KEY, Defaults::STARTING_CAPITAL)),
       dayEnd(this->config)
 {
+    aroundTheClock = !options.backtest && aroundTheClockChosen(dataRoot);
+    if (aroundTheClock)
+        this->config[AROUND_THE_CLOCK][AROUND_THE_CLOCK_ON] = true;   // for the broker's extended-hours orders
 }
 
 // The config with anything the command line overrides, e.g. --capital
@@ -222,6 +247,9 @@ LiveTrader::openFeed()
     if (!options.backtest)
     {
         feed = std::make_unique<AlpacaStream>(config, tickers);
+        if (aroundTheClock)
+            feed = std::make_unique<AroundTheClockFeed>(std::move(feed),
+                                                        std::make_unique<OvernightQuoteBars>(config, tickers));
         return true;
     }
 
@@ -322,6 +350,9 @@ LiveTrader::printStartup()
     summary.add(BARS_LABEL, feed->describe());
     summary.add(RISK_LABEL, config.contains(RISK_KEY) ? StartupSummary::describeRisk(config[RISK_KEY])
                                                       : lanes.front()->describeRisk());
+    if (aroundTheClock)
+        summary.add(AROUND_THE_CLOCK_LABEL, "on: extended-hours limit orders outside 09:30-16:00, held overnight, "
+                                            "closed at the close before weekends and holidays");
     summary.add(RECORDS_LABEL, describeRecords());
     for (const auto& lane : lanes)
         summary.addStock(lane->getTicker(), lane->activeStrategies(), lane->backfilledBars(), lane->barsNeeded());
@@ -344,12 +375,14 @@ LiveTrader::describeRunForStatus()
                    {"risk", config.contains(RISK_KEY) ? StartupSummary::describeRisk(config[RISK_KEY])
                                                       : lanes.front()->describeRisk()},
                    {"records", describeRecords()}, {"backtest", options.backtest}, {"portfolio", portfolioSource},
+                   {AROUND_THE_CLOCK, aroundTheClock},
                    {"starting_capital", config.value(STARTING_CAPITAL_KEY, Defaults::STARTING_CAPITAL)},
                    {"started_utc", MarketTime::formatUtc(std::time(nullptr))}, {"stocks", stocks}});
     json clock = session->marketClock();
     lastMarketClock = clock;
     status.setMarketClock(clock);
     noteTodaysClose(clock);
+    noteBreakAhead(clock);
     lastClockCheck = std::chrono::steady_clock::now();
 }
 
@@ -374,6 +407,7 @@ LiveTrader::keepStatusFresh()
         lastClockCheck = now;
         lastMarketClock = session->marketClock();
         status.setMarketClock(lastMarketClock);
+        noteBreakAhead(lastMarketClock);
     }
     saveStatus(false);
 }
@@ -560,7 +594,7 @@ LiveTrader::closeForTheDay(const std::string& ticker, float held, float price, c
 void
 LiveTrader::closeQuietStocks()
 {
-    if (options.backtest || !dayEnd.isOn())
+    if (options.backtest || !dayEnd.isOn() || !closesToday())
         return;
     std::string now = MarketTime::toNewYorkTime(std::time(nullptr));
     if (!MarketTime::isRegularSession(now)
@@ -596,6 +630,47 @@ LiveTrader::noteTodaysClose(const json& marketClock)
         todaysCloseMinute = MarketTime::minuteOfDay(MarketTime::toNewYorkTime(close));
 }
 
+// 23/5: a weekend or holiday comes after today if the next regular open is more than a day away (on a Friday,
+// Monday's). Without Alpaca's clock: Fridays.
+void
+LiveTrader::noteBreakAhead(const json& marketClock)
+{
+    if (!aroundTheClock)
+        return;
+    std::string today = MarketTime::datePart(MarketTime::toNewYorkTime(std::time(nullptr)));
+    std::time_t nextOpen = MarketTime::parseUtc(marketClock.value("next_open_utc", std::string()));
+    if (!marketClock.value("known", false) || nextOpen <= 0)
+    {
+        breakAfterToday = MarketTime::dayOfWeek(today) == FRIDAY;
+        return;
+    }
+    std::string nextOpenDay = MarketTime::datePart(MarketTime::toNewYorkTime(nextOpen));
+    breakAfterToday = MarketTime::parseDate(nextOpenDay) - MarketTime::parseDate(today) > ONE_DAY;
+}
+
+std::optional<Order>
+LiveTrader::protectOutsideRegularHours(const StockLane& lane, const MarketCondition& bar, float held)
+{
+    if (held == 0)
+        enteredOutsideRegularHours.erase(bar.Ticker);
+    bool unbracketed = enteredOutsideRegularHours.count(bar.Ticker) > 0;
+    if (!aroundTheClock || held == 0 || (MarketTime::isRegularSession(bar.DateTime) && !unbracketed))
+        return std::nullopt;
+    if (session->broker().hasPendingOrder(bar.Ticker))
+        return std::nullopt;   // an exit (or entry) is still working: don't pile another on
+    double entry = session->account().position(bar.Ticker, bar.Close).averagePrice;
+    if (entry <= 0)
+        return std::nullopt;
+    double change = (bar.Close / entry - 1) * PERCENT * (held > 0 ? 1 : -1);   // the position's gain, percent
+    bool stopped = lane.stopLossPercent() > 0 && change <= -lane.stopLossPercent();
+    bool target = lane.takeProfitPercent() > 0 && change >= lane.takeProfitPercent();
+    if (!stopped && !target)
+        return std::nullopt;
+    Order exit = DayEnd::closingOrder(bar.Ticker, held, bar.Close);
+    exit.setStrategy(stopped ? STOP_LOSS_STRATEGY : TAKE_PROFIT_STRATEGY);
+    return exit;
+}
+
 // ---------- Each bar ----------
 
 void
@@ -614,9 +689,12 @@ LiveTrader::onBar(const MarketCondition& bar)
     lane.addBar(bar);                                                         // 1. the new price
     float held = oms.heldQuantity(bar.Ticker);
     std::optional<Order> order = lane.decide(held);                           // 2. the strategies vote
-    DayEnd::Phase phase = dayEnd.phaseOfBar(bar.DateTime, todaysCloseMinute);
+    DayEnd::Phase phase = closesToday() ? dayEnd.phaseOfBar(bar.DateTime, todaysCloseMinute)
+                                        : DayEnd::Phase::Trading;             //    (23/5: held overnight)
     if (phase == DayEnd::Phase::Close)                                        //    (near the close: flat)
         order = closeForTheDay(bar.Ticker, held, bar.Close, MarketTime::datePart(bar.DateTime));
+    else if (!order)
+        order = protectOutsideRegularHours(lane, bar, held);                  //    (23/5: our own stop at night)
     else if (order)
     {
         order = lane.size(*order, sizingContext(bar.Ticker, held));           // 3. the risk engine sizes it
@@ -624,7 +702,11 @@ LiveTrader::onBar(const MarketCondition& bar)
             order.reset();                                                    //    (no new positions near the close)
     }
     if (order)
+    {
         sendOrder(lane, *order);                                              // 4. risk checks, then the broker
+        if (aroundTheClock && DayEnd::opensOrAdds(*order, held) && !MarketTime::isRegularSession(bar.DateTime))
+            enteredOutsideRegularHours.insert(bar.Ticker);                    //    (no bracket: watched by us)
+    }
     double decisionMs = millisecondsSince(started);
 
     session->afterDecision();

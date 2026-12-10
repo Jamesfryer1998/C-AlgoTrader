@@ -3,6 +3,13 @@
 #include <algorithm>
 #include "../risk/RiskEngineFactory.hpp"
 
+namespace
+{
+    const std::string STOP_LOSS = "stop_loss";
+    const std::string TAKE_PROFIT = "take_profit";
+    const float NONE = 0;
+}
+
 StockLane::StockLane(const PortfolioEntry& entry)
     : ticker(entry.ticker),
       config(entry.config),
@@ -45,4 +52,18 @@ void
 StockLane::addBar(const MarketCondition& bar)
 {
     marketData.addBar(bar, barsToKeep);
+}
+
+float
+StockLane::stopLossPercent() const
+{
+    json active = activeStrategies();
+    return active.empty() ? NONE : active.front().value(STOP_LOSS, NONE);
+}
+
+float
+StockLane::takeProfitPercent() const
+{
+    json active = activeStrategies();
+    return active.empty() ? NONE : active.front().value(TAKE_PROFIT, NONE);
 }
