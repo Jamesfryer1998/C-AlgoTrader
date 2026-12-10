@@ -1,8 +1,7 @@
 name: Server status
 
 # Runs ON the home server (self-hosted runner `algo-trader`), started by pushing to ops/server-status.
-# This one presses RUN RESEARCH for the overnight study on the running dashboard (exactly as the button does: the
-# dashboard starts the app, the workflow never touches /etc/algo-trader.env), then follows it to the end.
+# This one: which New York hours the live trader gets IEX bars in (data/live/equity.csv, one row per bar minute)
 on:
   workflow_dispatch:
   push:
@@ -11,45 +10,24 @@ on:
 jobs:
   status:
     runs-on: [self-hosted, algo-trader]
-    timeout-minutes: 120
+    timeout-minutes: 10
     env:
       DATA: /var/lib/algo-trader/data
-      STUDY: overnight
     steps:
-      - uses: actions/checkout@v4
-      - name: Press RUN RESEARCH (overnight) on the dashboard
+      - name: Bar hours
         run: |
+          head -2 "$DATA/live/equity.csv"; wc -l "$DATA/live/equity.csv"
           python3 - <<'PY'
-          import json, urllib.request
-          BASE = "http://localhost:8050"
-          callbacks = json.load(urllib.request.urlopen(BASE + "/_dash-dependencies"))
-          run = next(c for c in callbacks if "research-status.children" in c["output"])
-          outputs = [{"id": o.split(".")[0], "property": o.split(".")[1]} for o in run["output"].strip(".").split("...")]
-          body = {"output": run["output"], "outputs": outputs,
-                  "inputs": [{"id": "fast", "property": "n_intervals", "value": 1},
-                             {"id": "run-research", "property": "n_clicks", "value": 1},
-                             {"id": "research-holdout-confirm", "property": "n_clicks", "value": None},
-                             {"id": "research-clear-confirm", "property": "n_clicks", "value": None},
-                             {"id": "research-study", "property": "value", "value": "overnight"}],
-                  "state": [{"id": "tabs", "property": "active_tab", "value": "research"}],
-                  "changedPropIds": ["run-research.n_clicks"]}
-          request = urllib.request.Request(BASE + "/_dash-update-component", data=json.dumps(body).encode(),
-                                           headers={"Content-Type": "application/json"})
-          reply = json.load(urllib.request.urlopen(request))
-          print("dashboard says:", json.dumps(reply["response"]["research-status"]["children"])[:500])
+          import csv, collections
+          rows = list(csv.reader(open("/var/lib/algo-trader/data/live/equity.csv")))
+          header, rows = rows[0], rows[1:]
+          print("columns", header)
+          by_hour = collections.Counter(); days = set()
+          for r in rows[-40000:]:
+              t = r[0]
+              days.add(t[:10]); by_hour[t[11:13]] += 1
+          print("days", sorted(days)[-12:])
+          for hour in sorted(by_hour): print(hour, by_hour[hour])
           PY
-      - name: Follow the run
-        run: |
-          for i in $(seq 1 110); do
-            sleep 60
-            state=$(python3 -c "import json;p=json.load(open('$DATA/$STUDY/progress.json'));print(p.get('state'),p.get('stage'),p.get('done'),'/',p.get('total'))" 2>/dev/null || echo "no progress yet")
-            echo "$(date -u +%H:%M) $state"
-            case "$state" in finished*|failed*) break;; esac
-          done
-      - name: Results
-        if: always()
-        run: |
-          cat "$DATA/$STUDY/progress.json" 2>/dev/null; echo
-          python3 deploy/research_summary.py "$DATA/$STUDY/report.json"
-          echo "--- $STUDY.log"; grep -v "^\s*$" "$DATA/$STUDY/$STUDY.log" 2>/dev/null | grep -vi "key\|secret" | tail -120 || echo "no log"
-          ls "$DATA/$STUDY/minute" 2>/dev/null | wc -l
+          grep -h "bars\|feed" /var/lib/algo-trader/data/live/status.json 2>/dev/null | head -3 || true
+          python3 -c "import json;s=json.load(open('$DATA/live/status.json'));print(s.get('run',{}).get('bars'));print(s.get('market'))"
