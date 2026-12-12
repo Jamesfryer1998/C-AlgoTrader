@@ -1,7 +1,7 @@
 name: Server status
 
 # Runs ON the home server (self-hosted runner `algo-trader`), started by pushing to ops/server-status.
-# This one presses RUN RESEARCH for the night-signals study on the running dashboard (exactly as the button does: the
+# This one presses RUN RESEARCH for the 04:00 study on the running dashboard (exactly as the button does: the
 # dashboard starts the app, the workflow never touches /etc/algo-trader.env), then follows it to the end.
 on:
   workflow_dispatch:
@@ -14,10 +14,10 @@ jobs:
     timeout-minutes: 120
     env:
       DATA: /var/lib/algo-trader/data
-      STUDY: night_signals
+      STUDY: four_am
     steps:
       - uses: actions/checkout@v4
-      - name: Press RUN RESEARCH (night_signals) on the dashboard
+      - name: Press RUN RESEARCH (four_am) on the dashboard
         run: |
           python3 - <<'PY'
           import json, urllib.request
@@ -30,7 +30,7 @@ jobs:
                              {"id": "run-research", "property": "n_clicks", "value": 1},
                              {"id": "research-holdout-confirm", "property": "n_clicks", "value": None},
                              {"id": "research-clear-confirm", "property": "n_clicks", "value": None},
-                             {"id": "research-study", "property": "value", "value": "night_signals"}],
+                             {"id": "research-study", "property": "value", "value": "four_am"}],
                   "state": [{"id": "tabs", "property": "active_tab", "value": "research"}],
                   "changedPropIds": ["run-research.n_clicks"]}
           request = urllib.request.Request(BASE + "/_dash-update-component", data=json.dumps(body).encode(),
