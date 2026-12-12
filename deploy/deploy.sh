@@ -19,7 +19,7 @@ ENV_NAME="${ENV_NAME:-algotrader}"
 PYTHON_VERSION="3.13"
 CONDA_BASE="${CONDA_BASE:-$HOME/miniforge3}"
 SERVICE="algo-trader-dashboard.service"
-TRADER_APPS=(algo_trader_app optimise_app quant_app screen_app risk_app)   # the tests are CI's job
+TRADER_APPS=(algo_trader_app optimise_app quant_app screen_app risk_app morning_app pairs_app swing_app intraday_app timing_app momentum_app rebalance_app grid_app timing_stocks_app overnight_app)   # the tests are CI's job
 REQUIREMENTS="$APP_DIR/dashboard/requirements.txt"
 
 SETUP_GUIDE="deploy/README.md"
@@ -45,12 +45,27 @@ rsync -a --delete \
   --exclude '__pycache__' --exclude '.pytest_cache' \
   "$SRC"/ "$APP_DIR"/
 [[ -L "$APP_DIR/data" ]] || ln -s "$DATA_DIR" "$APP_DIR/data"
+# What's deployed, for the dashboard's System tab
+printf '{"commit": "%s", "branch": "%s", "subject": %s, "deployed_utc": "%s"}\n' \
+  "$(git -C "$SRC" rev-parse --short HEAD)" "${DEPLOY_BRANCH:-}" \
+  "$(git -C "$SRC" log -1 --format=%s | python3 -c 'import json, sys; print(json.dumps(sys.stdin.read().strip()))')" \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$APP_DIR/DEPLOYED.json"
 
 # ── the C++ apps ──
 echo "==> Building the trader"
 cmake -S "$APP_DIR" -B "$APP_DIR/build" > /dev/null
 cmake --build "$APP_DIR/build" --target "${TRADER_APPS[@]}" -j "$(nproc)"
 "$APP_DIR/build/app/algo_trader_app" --help > /dev/null
+"$APP_DIR/build/app/morning_app" --help > /dev/null   # built, and starts
+"$APP_DIR/build/app/pairs_app" --help > /dev/null
+"$APP_DIR/build/app/swing_app" --help > /dev/null
+"$APP_DIR/build/app/intraday_app" --help > /dev/null
+"$APP_DIR/build/app/timing_app" --help > /dev/null
+"$APP_DIR/build/app/momentum_app" --help > /dev/null
+"$APP_DIR/build/app/rebalance_app" --help > /dev/null
+"$APP_DIR/build/app/grid_app" --help > /dev/null
+"$APP_DIR/build/app/overnight_app" --help > /dev/null
+"$APP_DIR/build/app/timing_stocks_app" --help > /dev/null
 
 # ── conda env: create on first deploy, update only when the dashboard's requirements change ──
 # shellcheck disable=SC1091

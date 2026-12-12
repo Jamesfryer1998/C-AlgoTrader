@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import os
 import time
 from datetime import datetime, timezone
 
@@ -19,9 +20,10 @@ import dash_bootstrap_components as dbc
 import pandas as pd
 from dash import ALL, ClientsideFunction, Dash, Input, Output, State, ctx, dcc, html, no_update
 
-from . import comparison, metrics, picks, records, report, views
+from . import comparison, metrics, picks, records, report, research, server, views
 from .end_of_day import EndOfDayBacktests
 from .project import Project
+from . import trader
 from .trader import TraderControl
 
 HOST = "127.0.0.1"   # this computer only
@@ -39,10 +41,10 @@ SEPARATOR = "◆"
 
 GRAPH_CONFIG = {"displayModeBar": False}   # drag to zoom, double-click to zoom back out
 
-LIVE, COMPARE, HISTORY, STRATEGIES, PICKS, REPORT, SYSTEM = ("live", "compare", "history", "strategies", "picks",
-                                                             "report", "system")
+LIVE, COMPARE, HISTORY, STRATEGIES, PICKS, REPORT, RESEARCH, SYSTEM = ("live", "compare", "history", "strategies",
+                                                                       "picks", "report", "research", "system")
 TABS = [(LIVE, "1 LIVE"), (COMPARE, "2 BACKTEST VS LIVE"), (HISTORY, "3 HISTORY"), (STRATEGIES, "4 STRATEGIES"),
-        (PICKS, "5 PICKS"), (REPORT, "6 REPORT"), (SYSTEM, "7 SYSTEM")]
+        (PICKS, "5 PICKS"), (REPORT, "6 REPORT"), (RESEARCH, "7 RESEARCH"), (SYSTEM, "8 SYSTEM")]
 
 
 # ---------- Building blocks ----------
@@ -53,6 +55,20 @@ def table(view: views.Table) -> html.Div:
     head = html.Thead(html.Tr([html.Th(column) for column in view.columns]))
     body = html.Tbody([html.Tr([html.Td(text, className=tone) for text, tone in row]) for row in view.rows])
     return html.Div(html.Table([head, body], className="data-table"), className="table-wrap")
+
+
+def leaderboard(report_json: dict) -> html.Div:
+    """The timing search: a line on how it went, each family's medians, then the best rules on development."""
+    summary = views.leaderboard_summary(report_json)
+    if not summary:
+        return html.Div("NOT USED BY THIS STUDY", className="empty")
+    picks = views.stock_picks_summary(report_json)
+    if picks:   # the many-stocks search: rules that travel, then each stock's own pick
+        return html.Div([html.Div(summary, className="muted"), table(views.families_table(report_json)),
+                         table(views.travelling_rules_table(report_json)), html.Div(picks, className="muted"),
+                         table(views.stock_picks_table(report_json))])
+    return html.Div([html.Div(summary, className="muted"), table(views.families_table(report_json)),
+                     table(views.leaderboard_table(report_json))])
 
 
 def panel(number: int, title: str, body, extra=None, tall: bool = False) -> html.Div:
@@ -128,11 +144,17 @@ def key(label: str, id_: str, tone: str) -> html.Button:
     return html.Button(label, id=id_, className=f"key {tone}", n_clicks=0)
 
 
-def confirm(id_: str, title: str, body: str, button: str, tone: str) -> dbc.Modal:
+def confirm(id_: str, title: str, body: str, button: str, tone: str,
+            also: tuple[str, str, str] | None = None) -> dbc.Modal:
+    """A yes/no box: CANCEL and `button` (id <id_>-confirm), and `also` (label, id suffix, tone) between them."""
+    keys = [key("CANCEL", f"{id_}-cancel", views.MUTED)]
+    if also:
+        label, suffix, also_tone = also
+        keys.append(key(label.upper(), f"{id_}-{suffix}", also_tone))
+    keys.append(key(button.upper(), f"{id_}-confirm", tone))
     return dbc.Modal([html.Div(title.upper(), className="panel-tab"),
                       html.Div(body, id=f"{id_}-body", className="modal-text"),
-                      html.Div([key("CANCEL", f"{id_}-cancel", views.MUTED),
-                                key(button.upper(), f"{id_}-confirm", tone)], className="modal-keys")],
+                      html.Div(keys, className="modal-keys")],
                      id=f"{id_}-modal", is_open=False, centered=True, content_class_name="terminal-modal")
 
 
@@ -142,7 +164,15 @@ WIDE_COLUMNS, SIDE_COLUMNS = 7, 5   # of Bootstrap's 12: every tab's chart and t
 REPORT_CHARTS = ["growth", "drawdown", "monthly", "daily", "distribution", "qq", "rolling"]
 LOADED = "LOADED"
 ALL_STRATEGIES = "ALL STRATEGIES"
-TRADE_PICKS = "trade-picks"   # each saved week's "Trade these" button: {"type": TRADE_PICKS, "run": its date}
+TRADE_PICKS = "trade-picks"   # each saved run's "Trade these" button: {"type": TRADE_PICKS, "run": its folder}
+RESTART_LATER = "later"       # TRADE THESE's other choice: the running trader switches once it's closed and flat
+AROUND_THE_CLOCK_LABEL = "23/5"   # trade outside regular hours too (the trader reads it when it starts)
+AROUND_THE_CLOCK_HELP = ("23/5: also trade 20:00-04:00 and the early and late hours. Orders outside 09:30-16:00 are "
+                         "extended-hours limit orders (cancelled if not filled in 2 minutes); night prices come from "
+                         "Alpaca's free overnight quotes; positions are held overnight and closed at Friday's close "
+                         "(or before a holiday); the trader runs stop losses and targets itself outside regular "
+                         "hours. Takes effect at the next START.")
+AUTO_TRADE_LABEL = "USE PICKS"   # trade the weekend screen's picks and restart the trader when it finishes
 
 
 def trade_picks_button(run: str) -> html.Button:
@@ -157,15 +187,29 @@ def screened_note(project: Project, run: str) -> str:
 
 
 def picks_heading(project: Project, run: str, loaded: str | None) -> list:
-    """A week's date, and TRADE THESE, or LOADED if they're what the trader's next Start trades."""
+    """A run's note (if it was limited to some strategies), and TRADE THESE, or LOADED if they're what's traded."""
     action = html.Span(LOADED, className=f"loaded {views.POSITIVE}") if run == loaded else trade_picks_button(run)
-    return [html.Span(f"SCREENED {run}{screened_note(project, run)}", className="panel-note"), action]
+    return [html.Span(screened_note(project, run).strip(), className="panel-note"), action]
 
 
 def current_picks(project: Project) -> html.Div:
     """The stocks and strategies the trader's next Start trades: config/strategy.json's, or a chosen week's."""
     source = html.Span(f"{LOADED}  {picks.next_portfolio(project)}", className=f"loaded {views.POSITIVE}")
     return html.Div([html.Div(source, className="picks-heading"), table(views.portfolio_table(project))])
+
+
+def picks_runs() -> html.Div:
+    """Any saved run (newest first, searchable by date, #id or name), its picks, and a name for it."""
+    choose = html.Div([dbc.Select(id="picks-run-select", className="day-picker run-picker"),
+                       dbc.Input(id="picks-run-search", placeholder="SEARCH", debounce=True,
+                                 className="day-picker run-search")], className="controls")
+    name = html.Div([dbc.Input(id="picks-run-name", placeholder="NAME THIS RUN", maxLength=picks.NAME_LENGTH,
+                               debounce=False, className="day-picker run-name"),
+                     key("SAVE NAME", "picks-run-name-save", views.MUTED),
+                     html.Span(id="picks-run-named", className="muted")], className="controls")
+    auto = html.Div([dbc.Checkbox(id="auto-trade", label=AUTO_TRADE_LABEL, value=False, className="auto-trade"),
+                     html.Span(id="auto-trade-last", className="muted")], className="controls")
+    return html.Div([choose, html.Div(id="picks-table"), name, auto])
 
 
 def picks_tab() -> html.Div:
@@ -181,15 +225,22 @@ def picks_tab() -> html.Div:
         portfolio,
         html.Div(id="picks-stats", className="stat-line"),
         side_by_side(panel(1, "P&L added up: live vs picks", graph("picks-pnl")),
-                     [panel(2, "This week's picks", html.Div(id="picks-table"),
+                     [panel(2, "Picks runs", picks_runs(),
                             extra=html.Div(id="picks-run", className="panel-actions")),
                       panel(3, "Current picks", html.Div(id="current-picks"))]),
         panel(4, "Day by day", html.Div(id="picks-days")),
-        html.Div("Each weekend the screen tunes every strategy on every stock on about three years of 1-minute bars and keeps the "
-                 "five that held up best on the final month it never saw. After each traded day's close, those "
-                 "picks are backtested on the day from the live account's money, starting flat. TRADE THESE makes "
-                 "a week's picks the trader's portfolio from its next Start (saved as data/portfolio.json, so "
-                 "deploys don't undo it); config/strategy.json itself is never changed.", className="empty"),
+        html.Div("Each weekend the screen tunes every strategy on every stock on about three years of 1-minute "
+                 "bars and keeps up to five that held up in both the training years and the final month it never "
+                 "saw, and beat buying and holding that stock (fewer when fewer pass). After each traded day's "
+                 "close, those picks are backtested on the day from the live account's money, starting flat. "
+                 "Every run is kept, numbered (#id), and can be named; pick one from the list or search for it. "
+                 "TRADE THESE makes a run's picks the trader's portfolio (saved as data/portfolio.json, so "
+                 "deploys don't undo it): restart the trader to trade them now, or a running one switches once "
+                 "the market's closed and it holds nothing. With USE PICKS (under Picks runs) ticked, the weekend "
+                 "screen's picks are traded as soon as they're saved and a running trader is restarted onto them "
+                 "(not if it holds stocks they don't trade: it then switches once it holds nothing; a stopped "
+                 "trader stays stopped). config/strategy.json itself is never changed.",
+                 className="empty"),
     ], id="picks-tab", style={"display": "none"})
 
 
@@ -211,12 +262,44 @@ def report_tab() -> html.Div:
     ], id="report-tab", style={"display": "none"})
 
 
+def research_tab() -> html.Div:
+    """Each study's backtest against random picks, with its pass marks (research.py, config/morning.json and
+    config/pairs.json)."""
+    studies = [{"label": study.title.upper(), "value": study.key} for study in research.STUDIES.values()]
+    controls = html.Div([dbc.Select(id="research-study", options=studies, value=research.MORNING.key,
+                                    className="day-picker source-picker"),
+                         key("RUN RESEARCH", "run-research", views.WARNING),
+                         key("OPEN THE HOLDOUT", "research-holdout", views.NEGATIVE),
+                         key("CLEAR RESULTS", "research-clear", views.MUTED),
+                         html.Div(html.Div(id="research-bar", className="progress-fill"), className="progress-track"),
+                         html.Span(id="research-status", className="muted")], className="controls")
+    return html.Div([
+        controls,
+        html.Div(id="research-stats", className="stat-line"),
+        side_by_side(panel(1, "Return since the start", graph("research-chart"),
+                           extra=dbc.Select(id="research-variant", className="day-picker source-picker")),
+                     [panel(2, "Step 1: moves against costs", html.Div(id="research-moves")),
+                      panel(3, "Gates", html.Div(id="research-gates"))]),
+        panel(4, "Every rule, every period", html.Div(id="research-results")),
+        panel(5, "The search: every rule ranked on development", html.Div(id="research-leaderboard")),
+        html.Div("Each study trades its idea with fixed rules (config/<study>.json) next to the same rules on random "
+                 "picks and SPY bought and held. The timing search tries thousands of rules, ranks them on development "
+                 "alone by what their timing added over holding SPY as much of the time without it (edge), and only "
+                 "its finalists (*) are shown in validation, against random timings of themselves. Development and "
+                 "validation are looked at as often as you like; the holdout only once, at the end, with OPEN THE "
+                 "HOLDOUT. CLEAR RESULTS deletes the reports, not the downloaded data or the holdout records. Nothing "
+                 "here trades: it's research.", className="empty"),
+    ], id="research-tab", style={"display": "none"})
+
+
 def layout() -> html.Div:
     status_bar = html.Div([
         html.Div([html.Div(segments([html.Span(TITLE.upper(), className="brand"), html.Span(id="mode"),
                                      html.Span(id="state"), html.Span(id="market"), html.Span(id="clock-ny"),
                                      html.Span(id="clock-local")]), className="bar-left"),
-                  html.Div([key("START", "start", views.POSITIVE), key("STOP", "stop", views.MUTED),
+                  html.Div([html.Div(dbc.Checkbox(id="around-the-clock", label=AROUND_THE_CLOCK_LABEL, value=False,
+                                                  className="around-the-clock"), id="around-the-clock-box"),
+                            key("START", "start", views.POSITIVE), key("STOP", "stop", views.MUTED),
                             key("FLATTEN", "flatten", views.NEGATIVE)], className="bar-keys")], className="bar-line"),
         html.Div(id="kpis", className="bar-line kpi-line"),
     ], className="status-bar")
@@ -264,11 +347,20 @@ def layout() -> html.Div:
         strategies_tab,
         picks_tab(),
         report_tab(),
+        research_tab(),
         html.Div(id="system-tab", style={"display": "none"}),
         confirm("start", "Start trading", "", "Start", views.POSITIVE),
-        confirm("trade-picks", "Trade these picks", "", "Trade them", views.POSITIVE),
+        confirm("trade-picks", "Trade these picks", "", "Trade them and restart now", views.POSITIVE,
+                also=("Trade them", RESTART_LATER, views.MUTED)),
         dcc.Store(id="trade-picks-choice"),
         dcc.Store(id="portfolio-loaded"),   # changes when TRADE THESE or BACK TO CONFIG changes what's loaded
+        confirm("research-clear", "Clear research results",
+                "Delete every study's report, trades and log? The downloaded bars stay, so a rerun doesn't download "
+                "again, and so do the holdout records.", "Clear them", views.NEGATIVE),
+        confirm("research-holdout", "Open the holdout",
+                "Backtest the final year too? It's meant to be looked at once, when the rules are settled: the first "
+                "time is recorded, and after that its result no longer counts as an unseen test.", "Open it",
+                views.NEGATIVE),
         confirm("flatten", "Flatten and stop",
                 "Send an order closing every position at market, then stop the trader?", "Flatten", views.NEGATIVE),
         dcc.Interval(id="fast", interval=LIVE_REFRESH_MS),
@@ -280,6 +372,7 @@ def layout() -> html.Div:
         dcc.Store(id="strategies-sent"),
         dcc.Store(id="report-sent"),
         dcc.Store(id="picks-sent"),
+        dcc.Store(id="research-sent"),
     ], className="page")
 
 
@@ -289,6 +382,7 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
     """end_of_day_backtests: backtest each day live traded once it's over (end_of_day.py), as the server does."""
     control = TraderControl(project)
     screen = picks.ScreenControl(project)
+    studies = {key: research.ResearchControl(project, study) for key, study in research.STUDIES.items()}
     if end_of_day_backtests:
         EndOfDayBacktests(project, control, screen).start()
     app = Dash(__name__, title=TITLE, update_title=None, external_stylesheets=[dbc.themes.BOOTSTRAP, FONTS],
@@ -354,8 +448,23 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
         if ctx.triggered_id != "start":
             return False, no_update, no_update
         warning = "This account trades REAL MONEY. " if project.is_real_money else ""
-        body = f"{warning}Start the trader ({project.describe_mode()}), as config/general.json says?"
+        hours = ("23/5 is ON: it also trades outside regular hours and holds positions overnight. "
+                 if trader.around_the_clock_on(project) else "")
+        body = f"{warning}{hours}Start the trader ({project.describe_mode()}), as config/general.json says?"
         return True, body, f"key {views.NEGATIVE if project.is_real_money else views.POSITIVE}"
+
+    @app.callback(Output("around-the-clock", "value"), Output("around-the-clock-box", "title"),
+                  Input("slow", "n_intervals"), Input("around-the-clock", "value"))
+    def around_the_clock(_, ticked):
+        """The 23/5 box: saved for the trader's next start; its tooltip says if the running trader differs."""
+        if ctx.triggered_id == "around-the-clock":
+            trader.set_around_the_clock(project, bool(ticked))
+        on = trader.around_the_clock_on(project)
+        running = trader.running_around_the_clock(records.status(project.live_records)) if control.running_pid() \
+            else None
+        differs = "" if running is None or running == on else \
+            f" The running trader started with 23/5 {'ON' if running else 'OFF'}: restart it to change that."
+        return on, AROUND_THE_CLOCK_HELP + differs
 
     @app.callback(Output("flatten-modal", "is_open"),
                   Input("flatten", "n_clicks"), Input("flatten-cancel", "n_clicks"),
@@ -453,6 +562,81 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
                 sent.update("table", views.strategies_table(metrics.strategy_performance(trades)), table),
                 sent.fingerprints)
 
+    # ----- Research -----
+
+    @app.callback(Output("research-holdout-modal", "is_open"),
+                  Input("research-holdout", "n_clicks"), Input("research-holdout-cancel", "n_clicks"),
+                  Input("research-holdout-confirm", "n_clicks"), prevent_initial_call=True)
+    def ask_before_the_holdout(_, __, ___):
+        return ctx.triggered_id == "research-holdout"
+
+    @app.callback(Output("research-clear-modal", "is_open"),
+                  Input("research-clear", "n_clicks"), Input("research-clear-cancel", "n_clicks"),
+                  Input("research-clear-confirm", "n_clicks"), prevent_initial_call=True)
+    def ask_before_clearing(_, __, ___):
+        return ctx.triggered_id == "research-clear"
+
+    @app.callback(Output("research-status", "children"), Output("research-bar", "style"),
+                  Output("run-research", "disabled"), Output("research-holdout", "disabled"),
+                  Output("research-clear", "disabled"),
+                  Input("fast", "n_intervals"), Input("run-research", "n_clicks"),
+                  Input("research-holdout-confirm", "n_clicks"), Input("research-clear-confirm", "n_clicks"),
+                  Input("research-study", "value"), State("tabs", "active_tab"))
+    def research_progress(_, __, ___, ____, key, active):
+        """The chosen study's progress bar and time left, every couple of seconds while the tab is open."""
+        study = research.study_of(key)
+        control = studies[study.key]
+        pressed = bool(ctx.triggered and ctx.triggered[0]["value"])
+        done = ""
+        if ctx.triggered_id == "run-research" and pressed:
+            done = control.run() + ". "
+        elif ctx.triggered_id == "research-holdout-confirm" and pressed:
+            done = control.run(holdout=True) + ". "
+        elif ctx.triggered_id == "research-clear-confirm" and pressed:
+            done = research.clear_results(project, studies) + ". "
+        elif active != RESEARCH:
+            return no_update, no_update, no_update, no_update, no_update
+        text, fraction = views.research_status(control.progress(), research.load_report(project, study),
+                                               time.time(), study)
+        busy = control.running()
+        anything_busy = any(other.running() for other in studies.values())
+        return done + text, {"width": f"{fraction * 100:.1f}%"}, busy, busy, anything_busy
+
+    @app.callback(Output("research-variant", "options"), Output("research-variant", "value"),
+                  Input("tabs", "active_tab"), Input("slow", "n_intervals"), Input("research-study", "value"),
+                  State("research-variant", "value"))
+    def research_variant_choices(active, _, key, chosen):
+        if active != RESEARCH:
+            return no_update, no_update
+        variants = views.research_variants(research.load_report(project, research.study_of(key)))
+        return ([{"label": name.upper(), "value": name} for name in variants],
+                chosen if chosen in variants else (variants[0] if variants else None))
+
+    @app.callback(Output("research-stats", "children"), Output("research-chart", "figure"),
+                  Output("research-moves", "children"), Output("research-gates", "children"),
+                  Output("research-results", "children"), Output("research-leaderboard", "children"),
+                  Output("research-sent", "data"),
+                  Input("tabs", "active_tab"), Input("slow", "n_intervals"), Input("research-variant", "value"),
+                  Input("research-study", "value"), Input("research-clear-confirm", "n_clicks"),
+                  State("research-sent", "data"))
+    def refresh_research(active, _, variant, key, __, sent_before):
+        if active != RESEARCH:
+            return (*[no_update] * 6, sent_before)
+        report_json = research.load_report(project, research.study_of(key))
+        sent = SentParts(sent_before)
+        generated = (key, report_json.get("generated_utc")) if report_json else None
+        if not report_json:
+            empty = html.Div("NO RESULTS YET: RUN RESEARCH", className="empty")
+            return ("", views.research_figure(None, None), empty, empty, empty, empty, SentParts(None).fingerprints)
+        return (sent.update("stats", generated, lambda _: segments([kpi_segment(kpi)
+                                                                    for kpi in views.research_kpis(report_json)])),
+                sent.update("chart", (generated, variant), lambda _: views.research_figure(report_json, variant)),
+                sent.update("moves", generated, lambda _: table(views.moves_table(report_json))),
+                sent.update("gates", generated, lambda _: table(views.gates_table(report_json))),
+                sent.update("results", generated, lambda _: table(views.research_results_table(report_json))),
+                sent.update("leaderboard", generated, lambda _: leaderboard(report_json)),
+                sent.fingerprints)
+
     # ----- Picks -----
 
     @app.callback(Output("screen-status", "children"), Output("screen-bar", "style"), Output("run-screen", "disabled"),
@@ -477,18 +661,49 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
         choices = [ALL_STRATEGIES, *picks.screen_strategies(project)]
         return [{"label": choice, "value": choice} for choice in choices], chosen or ALL_STRATEGIES
 
+    @app.callback(Output("picks-run-select", "options"), Output("picks-run-select", "value"),
+                  Output("picks-run-named", "children"),
+                  Input("tabs", "active_tab"), Input("slow", "n_intervals"), Input("picks-run-search", "value"),
+                  Input("picks-run-name-save", "n_clicks"), State("picks-run-select", "value"),
+                  State("picks-run-name", "value"))
+    def picks_run_choices(active, _, search, __, chosen, name):
+        """Every saved run as "date #id  name", those matching the search; SAVE NAME names the one showing."""
+        if active != PICKS:
+            return no_update, no_update, no_update
+        named = ""
+        if ctx.triggered_id == "picks-run-name-save" and chosen:
+            named = picks.name_run(project, chosen, name or "")
+        runs = picks.matching_runs(project, search)
+        options = [{"label": picks.run_label(project, run), "value": run} for run in runs]
+        return options, chosen if chosen in runs else (runs[0] if runs else None), named
+
+    @app.callback(Output("picks-run-name", "value"), Input("picks-run-select", "value"))
+    def picks_run_name(run):
+        """The name field shows the chosen run's name, ready to change."""
+        return picks.run_name(project, run) if run else ""
+
+    @app.callback(Output("auto-trade", "value"), Output("auto-trade-last", "children"),
+                  Input("tabs", "active_tab"), Input("slow", "n_intervals"), Input("auto-trade", "value"))
+    def auto_trade(active, _, ticked):
+        """The tick box: trade the weekend screen's picks and restart the trader once they're saved."""
+        if ctx.triggered_id == "auto-trade":
+            picks.set_auto_trade(project, bool(ticked))
+        elif active != PICKS:
+            return no_update, no_update
+        return picks.auto_trade_on(project), picks.last_auto_trade(project)
+
     @app.callback(Output("picks-stats", "children"), Output("picks-pnl", "figure"), Output("picks-table", "children"),
                   Output("picks-run", "children"), Output("current-picks", "children"),
                   Output("picks-days", "children"), Output("picks-sent", "data"),
                   Input("tabs", "active_tab"), Input("slow", "n_intervals"), Input("portfolio-loaded", "data"),
-                  State("picks-sent", "data"))
-    def refresh_picks(active, _, __, sent_before):
+                  Input("picks-run-select", "value"), State("picks-sent", "data"))
+    def refresh_picks(active, _, __, selected, sent_before):
         if active != PICKS:
             return (*[no_update] * 6, sent_before)
         sent = SentParts(sent_before)
         days = picks.comparison(project, comparison.traded_days(project.live_records))
         runs = picks.saved_runs(project)
-        latest = runs[0] if runs else None
+        latest = selected if selected in runs else (runs[0] if runs else None)
         chosen = picks.picks_table(project, latest) if latest else pd.DataFrame()
         loaded = (picks.loaded_run(project), picks.next_portfolio(project), picks.portfolio_list(project))
         return (sent.update("stats", views.picks_kpis(days), lambda kpis: segments([kpi_segment(k) for k in kpis])),
@@ -504,22 +719,22 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
                   Output("trade-picks-choice", "data"), Output("portfolio-status", "children"),
                   Output("trade-config", "disabled"), Output("portfolio-loaded", "data"),
                   Input({"type": TRADE_PICKS, "run": ALL}, "n_clicks"), Input("trade-picks-cancel", "n_clicks"),
-                  Input("trade-picks-confirm", "n_clicks"), Input("trade-config", "n_clicks"),
-                  Input("tabs", "active_tab"), Input("slow", "n_intervals"), State("trade-picks-choice", "data"))
-    def choose_portfolio(_, __, ___, ____, active, _____, choice):
-        """TRADE THESE asks first, then saves those picks as the next Start's portfolio; BACK TO CONFIG undoes it."""
+                  Input("trade-picks-confirm", "n_clicks"), Input(f"trade-picks-{RESTART_LATER}", "n_clicks"),
+                  Input("trade-config", "n_clicks"), Input("tabs", "active_tab"), Input("slow", "n_intervals"),
+                  State("trade-picks-choice", "data"))
+    def choose_portfolio(_, __, ___, ____, _____, active, ______, choice):
+        """TRADE THESE asks whether to restart the trader to trade them now, or let it switch once it's closed
+        and flat; BACK TO CONFIG undoes it."""
         clicked = ctx.triggered_id
         pressed = bool(ctx.triggered and ctx.triggered[0]["value"])   # not just buttons appearing on the page
         is_open, body, done = no_update, no_update, ""
         if isinstance(clicked, dict) and pressed:
             run = clicked["run"]
-            stocks = picks.describe_portfolio(picks.picks_portfolio(project, run) or [])
-            body = (f"Trade the picks from {run} ({stocks}) from the trader's next Start? Until then it keeps "
-                    f"what it trades now. config/strategy.json isn't changed: BACK TO CONFIG/STRATEGY.JSON undoes "
-                    f"this.")
-            return True, body, run, no_update, no_update, no_update
-        if clicked == "trade-picks-confirm" and pressed and choice:
+            return True, trade_picks_question(run), run, no_update, no_update, no_update
+        if clicked in ("trade-picks-confirm", f"trade-picks-{RESTART_LATER}") and pressed and choice:
             done = picks.trade_picks(project, choice) + ". "
+            if clicked == "trade-picks-confirm" and picks.loaded_run(project) == choice:   # saved: trade them now
+                done += control.restart() + ". "
             is_open = False
         elif clicked == "trade-picks-cancel" and pressed:
             is_open = False
@@ -533,6 +748,21 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
         upcoming = picks.next_portfolio(project)
         return (is_open, body, no_update, done + views.portfolio_status(running, upcoming),
                 upcoming == picks.CONFIG_PORTFOLIO, upcoming if done else no_update)   # only on a change
+
+    def trade_picks_question(run: str) -> str:
+        """What TRADE THESE asks: the picks, and what restarting now would leave behind."""
+        portfolio = picks.picks_portfolio(project, run) or []
+        question = f"Trade the picks from {picks.run_label(project, run)} ({picks.describe_portfolio(portfolio)})? "
+        if not control.running_pid():
+            return question + ("The trader is stopped: TRADE THEM AND RESTART NOW starts it with them, TRADE "
+                               "THEM leaves them for its next Start.")
+        question += ("TRADE THEM AND RESTART NOW stops the trader and starts it again with them; TRADE THEM lets it "
+                     "switch by itself once the market's closed and it holds nothing.")
+        left = picks.held_outside(project, portfolio)
+        if left:
+            question += (f" It holds {', '.join(left)}, which these picks don't trade: a restarted trader wouldn't "
+                         f"manage or close them, so FLATTEN first, or let it switch after the close.")
+        return question
 
     # ----- Report -----
 
@@ -569,7 +799,7 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
                 *[sent.update(chart, data, lambda _, build=figures[chart]: build()) for chart in REPORT_CHARTS],
                 sent.fingerprints)
 
-    # ----- System: the portfolio, order latency and the trader's output -----
+    # ----- System: the portfolio, order latency, the data and the server, the trader's output -----
 
     @app.callback(Output("system-tab", "children"), Input("tabs", "active_tab"), Input("slow", "n_intervals"))
     def refresh_system(active, _):
@@ -577,10 +807,15 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
             return no_update
         log = records.log_tail(project.live_records, LOG_LINES) or "No output yet"
         latency = metrics.latency_by_day(records.trades(project.live_records))
+        sizes = server.folder_sizes(project.data_root)
+        machine = views.server_table(server.disk(project.data_root), server.memory(), server.load(),
+                                     server.uptime_seconds(), server.deployed(project), os.cpu_count() or 1)
         return html.Div([
             side_by_side(panel(1, f"Portfolio  {picks.next_portfolio(project)}", table(views.portfolio_table(project))),
                          panel(2, "Order latency by day (medians)", table(views.latency_table(latency)))),
-            panel(3, "Trader log", html.Pre(log, className="log")),
+            side_by_side(panel(3, "Data", table(views.data_table(sizes, server.data_limit_bytes(project)))),
+                         panel(4, "Server", table(machine))),
+            panel(5, "Trader log", html.Pre(log, className="log")),
         ])
 
     return app

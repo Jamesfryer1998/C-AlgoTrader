@@ -2,14 +2,19 @@
 
     every weekend (or the Picks tab's button)   screen_app --weekly: tune every strategy on every stock on the
                                                 last months, keep what held up on the final month it never saw.
-                                                Its top picks are saved as data/picks/<date>/
+                                                Its top picks are saved as data/picks/<date>-<id>/, each run with
+                                                an id (#1, #2, ...) and a name it can be given (run.json)
     after each traded day's close               that week's picks are backtested on the day, starting with the
                                                 live account's money (data/picks/backtest/<day>/), next to live
                                                 and live's own portfolio backtested (end_of_day.py)
 
-Nothing here changes config/strategy.json. To trade a week's picks, "Trade these" saves them as data/portfolio.json,
-which the trader uses instead of config/strategy.json's portfolio from its next Start (deploys replace config/
-from the repo, but never touch data/). "Back to config/strategy.json" removes it.
+Nothing here changes config/strategy.json. To trade a run's picks, "Trade these" saves them as data/portfolio.json,
+which the trader uses instead of config/strategy.json's portfolio (deploys replace config/ from the repo, but never
+touch data/): a running trader switches once the market's closed and it's flat, or straight away if it's restarted.
+"Back to config/strategy.json" removes it.
+
+With the Picks tab's USE PICKS box ticked (data/picks/auto_trade.json), the weekend screen's run
+is traded as soon as it's saved, and a running trader is restarted onto it (end_of_day.py).
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -43,6 +50,10 @@ PICKS_CSV = "top_picks.csv"
 PICKS_PORTFOLIO = "top_picks_config.json"
 RESULTS_CSV = "screen_results.csv"
 SCREENED_WITH_FILE = "screened_with.json"  # in a run's folder: {"strategies": [...]}, absent if it tried them all
+RUN_FILE = "run.json"                    # in a run's folder: {"id": 7, "name": "..."}
+RUN_ID, RUN_NAME = "id", "name"
+NAME_LENGTH = 60                         # the longest name a run can be given
+DATE_LENGTH = 10                         # "2026-11-21" of "2026-11-21-7"
 SAVED_FILES = [PICKS_CSV, PICKS_PORTFOLIO, RESULTS_CSV, LOG_FILE, SCREENED_WITH_FILE]
 SCREENING, FINISHED, FAILED = "screening", "finished", "failed"
 STALE_AFTER = timedelta(minutes=30)      # a screen that hasn't moved for this long has died
@@ -55,6 +66,9 @@ SCREEN_SETTINGS = "config/screen.json"
 WEEKLY_GRIDS = "minute"                  # the screen.json section whose strategies the weekly screen tunes
 STRATEGIES = "--strategies"
 SCREEN_NICENESS = 10                     # a lower CPU priority, so a screen run in trading hours never slows the trader
+AUTO_TRADE_FILE = "auto_trade.json"      # under data/picks/: {"on": true, "last": "...", "at": "..."}
+AUTO_TRADE_ON, AUTO_TRADE_LAST, AUTO_TRADE_AT = "on", "last", "at"
+UTC_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 # ---------- Saved runs ----------
@@ -64,11 +78,80 @@ def picks_root(project: Project) -> Path:
 
 
 def saved_runs(project: Project) -> list[str]:
-    """The dates of the saved weekly picks, newest first."""
+    """The saved runs' folder names, newest first (by date, then id)."""
     root = picks_root(project)
     if not root.is_dir():
         return []
-    return sorted((run.name for run in root.iterdir() if (run / PICKS_PORTFOLIO).exists()), reverse=True)
+    runs = [run.name for run in root.iterdir() if (run / PICKS_PORTFOLIO).exists()]
+    _number_runs(project, runs)
+    return sorted(runs, key=lambda run: (run_date(run), _saved_id(project, run)), reverse=True)
+
+
+def run_date(run: str) -> str:
+    return run[:DATE_LENGTH]
+
+
+def _run_details(project: Project, run: str) -> dict:
+    try:
+        details = json.loads((picks_root(project) / run / RUN_FILE).read_text())
+        return details if isinstance(details, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def run_id(project: Project, run: str) -> int:
+    """The run's number, given one (with every other unnumbered run) the first time it's asked for."""
+    number = int(_run_details(project, run).get(RUN_ID) or 0)
+    if not number and (picks_root(project) / run / PICKS_PORTFOLIO).exists():
+        saved_runs(project)
+        number = int(_run_details(project, run).get(RUN_ID) or 0)
+    return number
+
+
+def run_name(project: Project, run: str) -> str:
+    return str(_run_details(project, run).get(RUN_NAME) or "")
+
+
+def run_label(project: Project, run: str) -> str:
+    """"2026-11-21 #7  defensive RSI": the run's date, id and name, as the picks drop-down shows it."""
+    name = run_name(project, run)
+    return f"{run_date(run)} #{run_id(project, run)}" + (f"  {name}" if name else "")
+
+
+def _saved_id(project: Project, run: str) -> int:
+    return int(_run_details(project, run).get(RUN_ID) or 0)
+
+
+def _save_details(project: Project, run: str, details: dict) -> None:
+    (picks_root(project) / run / RUN_FILE).write_text(json.dumps(details))
+
+
+def _number_runs(project: Project, runs: list[str]) -> None:
+    """Give runs saved before ids existed one each, oldest first, after the highest id there is."""
+    unnumbered = sorted(run for run in runs if not _saved_id(project, run))
+    highest = max((_saved_id(project, run) for run in runs), default=0)
+    for run in unnumbered:
+        highest += 1
+        _save_details(project, run, {**_run_details(project, run), RUN_ID: highest})
+
+
+def next_run_id(project: Project) -> int:
+    return max((_saved_id(project, run) for run in saved_runs(project)), default=0) + 1
+
+
+def name_run(project: Project, run: str, name: str) -> str:
+    """Give a saved run a name (an empty one clears it). Returns what happened."""
+    if run not in saved_runs(project):
+        return f"No saved run {run}"
+    name = " ".join((name or "").split())[:NAME_LENGTH]
+    _save_details(project, run, {**_run_details(project, run), RUN_NAME: name})
+    return f"Named {run_date(run)} #{run_id(project, run)} \"{name}\"" if name else "Name cleared"
+
+
+def matching_runs(project: Project, search: str | None) -> list[str]:
+    """The saved runs whose label (date, #id, name) contains `search`, ignoring case; all of them for none."""
+    wanted = (search or "").strip().lower()
+    return [run for run in saved_runs(project) if wanted in run_label(project, run).lower()]
 
 
 def picks_for_day(project: Project, day: str) -> str | None:
@@ -166,6 +249,13 @@ def picks_portfolio(project: Project, run: str) -> list[dict] | None:
     return portfolio if isinstance(portfolio, list) else None
 
 
+def held_outside(project: Project, portfolio: list[dict]) -> list[str]:
+    """The stocks the live account holds that `portfolio` doesn't trade: a restarted trader wouldn't manage them."""
+    trading = {block.get("ticker") for block in portfolio}
+    held = records.positions(project.live_records)
+    return sorted(ticker for ticker in held["ticker"] if ticker not in trading) if len(held) else []
+
+
 def describe_portfolio(portfolio: list[dict]) -> str:
     """[{"ticker": "KO", "strategy": {"name": "RSI"}}, ...] -> "KO RSI, ..."."""
     def names(block: dict) -> str:
@@ -180,19 +270,61 @@ def trade_picks(project: Project, run: str) -> str:
     portfolio = picks_portfolio(project, run)
     if not portfolio:
         return f"Can't read the picks from {run}"
-    saved = {SOURCE: picks_source(run), CHOSEN_AT: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             RUN: run, PORTFOLIO: portfolio}
+    saved = {SOURCE: picks_source(run_label(project, run)),
+             CHOSEN_AT: datetime.now(timezone.utc).strftime(UTC_STAMP), RUN: run, PORTFOLIO: portfolio}
     path = chosen_portfolio_file(project)
     partial = path.with_suffix(".partial")
     partial.write_text(json.dumps(saved, indent=2))
     partial.replace(path)   # whole, or not at all: the trader may read it at any Start
-    return f"The trader will trade the {picks_source(run)} from its next Start"
+    return f"The trader will trade the {picks_source(run_label(project, run))}"
 
 
 def trade_config(project: Project) -> str:
     """Go back to config/strategy.json's portfolio from the trader's next Start."""
     chosen_portfolio_file(project).unlink(missing_ok=True)
-    return f"The trader will trade {CONFIG_PORTFOLIO}'s portfolio from its next Start"
+    return f"The trader will trade {CONFIG_PORTFOLIO}'s portfolio"
+
+
+# ---------- Trading the weekend's picks by themselves ----------
+
+def auto_trade_file(project: Project) -> Path:
+    return picks_root(project) / AUTO_TRADE_FILE
+
+
+def _auto_trade_settings(project: Project) -> dict:
+    try:
+        settings = json.loads(auto_trade_file(project).read_text())
+        return settings if isinstance(settings, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_auto_trade_settings(project: Project, settings: dict) -> None:
+    path = auto_trade_file(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings))
+
+
+def auto_trade_on(project: Project) -> bool:
+    """Is the box ticked: trade the weekend screen's picks, and restart the trader, once they're saved?"""
+    return bool(_auto_trade_settings(project).get(AUTO_TRADE_ON))
+
+
+def set_auto_trade(project: Project, on: bool) -> None:
+    _save_auto_trade_settings(project, {**_auto_trade_settings(project), AUTO_TRADE_ON: bool(on)})
+
+
+def note_auto_trade(project: Project, what: str) -> None:
+    """Remember what the last automatic trade of the weekend's picks did, for the Picks tab."""
+    _save_auto_trade_settings(project, {**_auto_trade_settings(project), AUTO_TRADE_LAST: what,
+                                        AUTO_TRADE_AT: datetime.now(timezone.utc).strftime(UTC_STAMP)})
+
+
+def last_auto_trade(project: Project) -> str:
+    """"Last time (2026-11-28T07:40:00Z): ..." or "" if the weekend's picks have never been traded by themselves."""
+    settings = _auto_trade_settings(project)
+    last = settings.get(AUTO_TRADE_LAST)
+    return f"Last time ({settings.get(AUTO_TRADE_AT, '?')}): {last}" if last else ""
 
 
 # ---------- Running the screen ----------
@@ -252,8 +384,9 @@ class ScreenControl:
     def running(self) -> bool:
         return self.process_running or self.progress().state == SCREENING
 
-    def run(self, strategies: list[str] | None = None) -> str:
-        """Start a screen now, of every strategy or just `strategies`. Returns what happened."""
+    def run(self, strategies: list[str] | None = None, then: Callable[[str], None] | None = None) -> str:
+        """Start a screen now, of every strategy or just `strategies`; `then` is given the saved run's folder name
+        once its picks are saved. Returns what happened."""
         with self.lock:
             if self.running():
                 return "A screen is already running"
@@ -262,10 +395,10 @@ class ScreenControl:
                 return f"Not built yet: {app} is missing"
             self.process_running = True
             self.last_error = ""
-        threading.Thread(target=self._screen, args=(app, strategies or []), daemon=True).start()
+        threading.Thread(target=self._screen, args=(app, strategies or [], then), daemon=True).start()
         return f"Screening {' + '.join(strategies)} started" if strategies else "Screening started"
 
-    def _screen(self, app: Path, strategies: list[str]) -> None:
+    def _screen(self, app: Path, strategies: list[str], then: Callable[[str], None] | None) -> None:
         self.results.mkdir(parents=True, exist_ok=True)
         log = self.results / LOG_FILE
         command = [str(app), WEEKLY, TOP, str(TOP_PICKS), THREADS, str(os.cpu_count() or 1)]
@@ -283,22 +416,32 @@ class ScreenControl:
             if done.returncode != 0 or not (self.results / PICKS_PORTFOLIO).exists():
                 self.last_error = f"screen_app stopped with code {done.returncode}: see {log}"
             else:
-                self.save_run(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                saved = self.save_run(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                if then:
+                    _after_saving(then, saved.name)
         except (OSError, subprocess.SubprocessError) as error:
             self.last_error = str(error)
         finally:
             self.process_running = False
 
     def save_run(self, date: str) -> Path:
-        """Keep this screen's picks, results and output as data/picks/<date>/."""
-        folder = picks_root(self.project) / date
+        """Keep this screen's picks, results and output as data/picks/<date>-<id>/, with its id."""
+        number = next_run_id(self.project)
+        folder = picks_root(self.project) / f"{date}-{number}"
         folder.mkdir(parents=True, exist_ok=True)
         for name in SAVED_FILES:
             if (self.results / name).exists():
                 shutil.copy2(self.results / name, folder / name)
-            else:   # a rerun the same day: don't keep the earlier run's files
-                (folder / name).unlink(missing_ok=True)
+        _save_details(self.project, folder.name, {RUN_ID: number, RUN_NAME: ""})
         return folder
+
+
+def _after_saving(then: Callable[[str], None], run: str) -> None:
+    """What's done with a saved run mustn't make the screen itself look failed."""
+    try:
+        then(run)
+    except Exception:
+        traceback.print_exc()
 
 
 def _lower_priority() -> None:
@@ -314,7 +457,7 @@ def weekend_screen_due(project: Project, now: datetime) -> bool:
     if now < saturday:
         return False
     runs = saved_runs(project)
-    return not runs or runs[0] < saturday.strftime("%Y-%m-%d")
+    return not runs or run_date(runs[0]) < saturday.strftime("%Y-%m-%d")
 
 
 # ---------- Picks against live, day by day ----------

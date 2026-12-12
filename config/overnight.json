@@ -1,0 +1,46 @@
+{
+    "_comment": "overnight_app: the 23/5 night session (20:00 to 04:00 New York time; Nasdaq, NYSE Arca and three more exchanges joined it on 2026-12-06). Does holding stocks through the night pay, and do the live strategies' rules make anything at night, after the night's wider spreads? Rules fixed here BEFORE the first run (2026-12-08); nothing is tuned by it.",
+    "start": "2025-01-02",
+    "development_end": "2025-12-31",
+    "validation_end": "2026-06-30",
+    "end": "",
+    "data_start": "2024-09-03",
+
+    "_universe_comment": "The `stocks` with the most dollar volume over the formation_days before the start, priced above min_price, not funds or in not_stocks, kept for the whole study; and the funds, always. Daily bars are shared with pairs_app (data/pairs/daily).",
+    "universe": {"stocks": 20, "formation_days": 60, "min_price": 5.0,
+                 "prefilter_dollar_volume": 5000000, "load_dollar_volume": 100000000},
+    "funds": ["SPY", "QQQ", "IWM"],
+    "not_stocks": ["GLD", "IAU", "SLV", "GDX", "GDXJ", "USO", "UNG", "TLT", "IEF", "SHY", "BIL", "SGOV", "HYG",
+                   "LQD", "TBT", "TMF", "IBIT", "FBTC", "GBTC", "ETHA", "BITO", "BITX", "VXX",
+                   "UVXY", "SVXY", "EEM", "EFA", "FXI", "KWEB", "EWZ", "EWJ", "INDA", "VEA", "VWO",
+                   "DIA", "VTI", "VOO", "IVV", "RSP", "SPLG", "SCHD", "JEPI", "TQQQ", "SQQQ",
+                   "SPXL", "SPXS", "UPRO", "SH", "SDS", "TNA", "TZA", "SOXL", "SOXS", "SMH",
+                   "ARKK", "XBI", "KRE", "XOP"],
+
+    "_night_comment": "Each trading day's night runs from `start` the evening before to `end` that morning. Its 1-minute bars come from Alpaca's `feed`: boats (Blue Ocean ATS, where overnight trading happened before the exchanges joined; free 15 minutes late, with years of history). The exchanges' own overnight trades are on the sip feed, but only from 2026-12-06. Nights with no bars at all (before the feed's history) are skipped by every variant. A stock with fewer than min_bars bars in a night isn't traded that night.",
+    "night": {"feed": "boats", "start": "20:00", "end": "04:00", "min_bars": 10},
+
+    "_money_comment": "Each stock gets an equal slice of the account. Night fills lose night_slippage_percent (spreads are wider at night: the report's gross per trade is what a fill could cost before the edge is gone), day fills day_slippage_percent; every sale pays the regulatory fees.",
+    "night_slippage_percent": 0.10,
+    "day_slippage_percent": 0.03,
+    "starting_capital": 100000,
+    "random_seed": 7,
+
+    "_variants_comment": "Sessions held: each stock bought at the start and sold at the end; the control flips a coin for each stock's side. Rules: the live RSI and MEANREV, worked out as the live strategies do, long only (no shorting at night), filled at the next bar's open, out on the rule, the stop / target (percent of the entry) or the night's last bar; the control makes as many trades, held as long, on random stocks, in at random bars of the same night. The rules' settings are the textbook RSI and the live portfolio's (WMT, TXN, DHR in config/strategy.json, 2026-12-08).",
+    "variants": [
+        {"name": "Hold the night (20:00 to 04:00)", "kind": "night_held"},
+        {"name": "Hold 16:00 to 09:30", "kind": "close_to_open"},
+        {"name": "Hold the day (09:30 to 16:00)", "kind": "open_to_close"},
+        {"name": "RSI(14) 30/70 at night", "kind": "rsi", "period": 14, "oversold": 30, "overbought": 70},
+        {"name": "RSI(45) 25/80 at night (WMT's)", "kind": "rsi", "period": 45, "oversold": 25, "overbought": 80,
+         "stop_loss_percent": 5, "take_profit_percent": 5},
+        {"name": "MEANREV 60/60 z3 at night (TXN's)", "kind": "meanrev", "moving_average_period": 60,
+         "lookback_period": 60, "entry_threshold": 3.0, "exit_threshold": 0.0, "stop_loss_percent": 1,
+         "take_profit_percent": 2},
+        {"name": "MEANREV 20/60 z3 at night (DHR's)", "kind": "meanrev", "moving_average_period": 20,
+         "lookback_period": 60, "entry_threshold": 3.0, "exit_threshold": 0.0, "stop_loss_percent": 5,
+         "take_profit_percent": 5}
+    ],
+
+    "gates": {"min_sharpe": 1.0, "min_lead_over_random": 0.5, "min_trades": 300, "min_deflated_sharpe": 0.95}
+}

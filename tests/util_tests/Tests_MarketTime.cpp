@@ -114,3 +114,10 @@ TEST(MarketTimeTests, BadTimesAreMinusOne)
     EXPECT_EQ(MarketTime::minuteOfDay("2026-10-26 xx:30:00"), -1);
     EXPECT_EQ(MarketTime::minuteOfDay("2026-10-26 09:30:00"), 9 * 60 + 30);
 }
+
+TEST(MarketTimeTests, DayOfWeek)
+{
+    EXPECT_EQ(MarketTime::dayOfWeek("2026-12-06"), 0);   // Sunday
+    EXPECT_EQ(MarketTime::dayOfWeek("2026-12-11"), 5);   // Friday
+    EXPECT_EQ(MarketTime::dayOfWeek("not a date"), -1);
+}

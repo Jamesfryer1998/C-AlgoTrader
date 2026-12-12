@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <iostream>
 #include <set>
+#include <vector>
 
 namespace
 {
@@ -44,6 +45,17 @@ namespace
     const float NOTHING_LEFT = 1e-6f;
 
     const double CENTS_PER_DOLLAR = 100.0;
+    const double PERCENT = 100.0;
+
+    // config "around_the_clock" (the dashboard's 23/5 box)
+    const std::string AROUND_THE_CLOCK = "around_the_clock";
+    const std::string AROUND_THE_CLOCK_ON = "on";
+    const std::string LIMIT_PERCENT = "limit_percent";
+    const std::string CANCEL_UNFILLED_AFTER = "cancel_unfilled_after_seconds";
+    const double DEFAULT_LIMIT_PERCENT = 0.2;
+    const int DEFAULT_CANCEL_UNFILLED_SECONDS = 120;
+    // Unfilled extended-hours orders are looked for this often (each look is a request per waiting order)
+    const std::chrono::seconds STALE_ORDER_CHECK{15};
 }
 
 // Alpaca wants prices in cents (2 decimal places) for stocks over $1. Send them as text to avoid
@@ -72,6 +84,12 @@ AlpacaBroker::AlpacaBroker(const json& config, std::shared_ptr<AlpacaClient> cli
     dataUrl = alpaca.value("data_url", AlpacaApi::DATA_URL);
     feed = alpaca.value("data_feed", AlpacaApi::IEX_FEED);
     dryRun = alpaca.value("dry_run", false) || feed == AlpacaApi::TEST_FEED;
+
+    json aroundTheClockSettings = config.value(AROUND_THE_CLOCK, json::object());
+    aroundTheClock = aroundTheClockSettings.value(AROUND_THE_CLOCK_ON, false);
+    extendedLimitPercent = aroundTheClockSettings.value(LIMIT_PERCENT, DEFAULT_LIMIT_PERCENT);
+    cancelUnfilledAfter = std::chrono::seconds(aroundTheClockSettings.value(CANCEL_UNFILLED_AFTER,
+                                                                              DEFAULT_CANCEL_UNFILLED_SECONDS));
 }
 
 int
@@ -204,6 +222,70 @@ AlpacaBroker::buildProtectionJson(const Order& exitOrder)
     };
 }
 
+json
+AlpacaBroker::buildExtendedHoursJson(const Order& order, double limitPercent)
+{
+    double past = (order.isBuy() ? 1 : -1) * limitPercent / PERCENT;
+    json body = {
+        {"symbol", order.getTicker()},
+        {"qty", toQuantityText(order.getQuantity())},
+        {"side", order.isBuy() ? "buy" : "sell"},
+        {"type", "limit"},
+        {"limit_price", toPriceText(static_cast<float>(order.getPrice() * (1 + past)))},
+        {"time_in_force", DAY_ORDER},
+        {"extended_hours", true}
+    };
+    if (!order.getClientOrderId().empty())
+        body["client_order_id"] = order.getClientOrderId();
+    return body;
+}
+
+bool
+AlpacaBroker::sendsExtendedHoursOrders() const
+{
+    return aroundTheClock && !MarketTime::isRegularSession(MarketTime::toNewYorkTime(std::time(nullptr)));
+}
+
+void
+AlpacaBroker::rememberExtendedOrder(const std::string& ticker)
+{
+    std::lock_guard<std::mutex> guard(extendedOrdersLock);
+    extendedOrders[ticker] = {lastReceipt.brokerOrderId, std::chrono::steady_clock::now()};
+}
+
+// An extended-hours order still working this long after it was sent is cancelled: the price it chased has gone
+void
+AlpacaBroker::cancelUnfilledExtendedOrders()
+{
+    auto now = std::chrono::steady_clock::now();
+    if (now - lastStaleCheck < STALE_ORDER_CHECK)
+        return;
+    lastStaleCheck = now;
+    std::vector<std::pair<std::string, std::string>> due;   // ticker, order id
+    {
+        std::lock_guard<std::mutex> guard(extendedOrdersLock);
+        for (auto waiting = extendedOrders.begin(); waiting != extendedOrders.end();)
+        {
+            if (now - waiting->second.sent < cancelUnfilledAfter)
+                ++waiting;
+            else
+            {
+                due.push_back({waiting->first, waiting->second.id});
+                waiting = extendedOrders.erase(waiting);
+            }
+        }
+    }
+    for (const auto& [ticker, id] : due)
+    {
+        HttpResult order = client->get(tradingUrl + AlpacaApi::ORDERS_PATH + "/" + id);
+        if (!order.ok() || !isWorkingStatus(order.body.value("status", "")))
+            continue;   // filled (or gone) already
+        client->del(tradingUrl + AlpacaApi::ORDERS_PATH + "/" + id);
+        std::cout << "Cancelled " << ticker << "'s extended-hours order: not filled within "
+                  << cancelUnfilledAfter.count() << "s" << std::endl;
+    }
+}
+
 bool
 AlpacaBroker::isWorkingStatus(const std::string& status)
 {
@@ -319,7 +401,7 @@ AlpacaBroker::sendExit(Order& order, json body)
               << order.getTicker() << " | id " << lastReceipt.brokerOrderId << " | status " << lastReceipt.brokerStatus
               << " | " << std::fixed << std::setprecision(1) << lastReceipt.roundTripMs << " ms" << std::endl;
 
-    json protection = buildProtectionJson(order);
+    json protection = body.value("extended_hours", false) ? json() : buildProtectionJson(order);
     if (!protection.is_null())
     {
         HttpResult protect = client->post(tradingUrl + AlpacaApi::ORDERS_PATH, protection);
@@ -339,14 +421,17 @@ AlpacaBroker::sendExit(Order& order, json body)
 void
 AlpacaBroker::keepConnectionWarm()
 {
-    if (!dryRun)
-        client->keepWarm(tradingUrl + AlpacaApi::CLOCK_PATH);
+    if (dryRun)
+        return;
+    client->keepWarm(tradingUrl + AlpacaApi::CLOCK_PATH);
+    cancelUnfilledExtendedOrders();
 }
 
 int
 AlpacaBroker::placeOrder(Order order)
 {
-    json body = buildOrderJson(order);
+    bool extended = sendsExtendedHoursOrders();
+    json body = extended ? buildExtendedHoursJson(order, extendedLimitPercent) : buildOrderJson(order);
     lastReceipt = OrderReceipt();
     lastReceipt.orderClass = body.value("order_class", "simple");
 
@@ -358,7 +443,12 @@ AlpacaBroker::placeOrder(Order order)
     }
 
     if (order.reducesPosition())
-        return sendExit(order, body);
+    {
+        int sent = sendExit(order, body);
+        if (sent && extended)
+            rememberExtendedOrder(order.getTicker());
+        return sent;
+    }
 
     auto started = std::chrono::steady_clock::now();
     lastReceipt.path = ENTRY_PATH;
@@ -380,6 +470,8 @@ AlpacaBroker::placeOrder(Order order)
     pendingOrderIds[order.getTicker()] = lastReceipt.brokerOrderId;
     if (lastReceipt.orderClass == "bracket")
         rememberProtection(order.getTicker(), result.body);
+    if (extended)
+        rememberExtendedOrder(order.getTicker());
 
     std::cout << "Order sent to Alpaca: " << body.value("side", "") << " " << body.value("qty", "")
               << " " << order.getTicker()
