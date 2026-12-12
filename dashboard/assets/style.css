@@ -31,7 +31,8 @@ html, body { background: var(--black); color: var(--text); font-family: var(--mo
 .sep { color: var(--frame); margin: 0 8px; font-size: 9px; }
 .segment { white-space: nowrap; }
 .label { color: var(--muted); margin-right: 6px; }
-.bar-keys { display: flex; gap: 6px; }
+.bar-keys { display: flex; gap: 6px; align-items: center; }
+#around-the-clock-box { margin-right: 6px; }
 
 /* ----- Keys: [ START ] style buttons ----- */
 .key { background: transparent; border: 1px solid currentColor; color: var(--text); font-family: var(--mono);
@@ -117,11 +118,11 @@ html, body { background: var(--black); color: var(--text); font-family: var(--mo
 .run-search { width: 160px; }
 .run-name { width: 300px; }
 .day-picker::placeholder { color: var(--muted); }
-.auto-trade { margin: 0; display: flex; align-items: center; gap: 6px; }
-.auto-trade .form-check-input { margin: 0; background-color: var(--black); border: 1px solid var(--frame);
+.auto-trade, .around-the-clock { margin: 0; display: flex; align-items: center; gap: 6px; }
+.auto-trade .form-check-input, .around-the-clock .form-check-input { margin: 0; background-color: var(--black); border: 1px solid var(--frame);
                                 border-radius: 0; box-shadow: none; }
-.auto-trade .form-check-input:checked { background-color: var(--positive); border-color: var(--positive); }
-.auto-trade .form-check-label { font-size: 11px; letter-spacing: 1px; color: var(--text); cursor: pointer; }
+.auto-trade .form-check-input:checked, .around-the-clock .form-check-input:checked { background-color: var(--positive); border-color: var(--positive); }
+.auto-trade .form-check-label, .around-the-clock .form-check-label { font-size: 11px; letter-spacing: 1px; color: var(--text); cursor: pointer; }
 .progress-track { width: 220px; height: 10px; border: 1px solid var(--frame); background: var(--black); }
 .progress-fill { height: 100%; width: 0; background: var(--frame); transition: width 0.5s; }
 .panel-note { color: var(--muted); font-size: 10px; background: var(--black); padding: 0 6px; }

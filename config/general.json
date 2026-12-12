@@ -13,5 +13,12 @@
         "dry_run": false,
         "history_feed": "sip",
         "history_adjustment": "split"
+    },
+    "around_the_clock": {
+        "_comment": "23/5 trading, when the dashboard's 23/5 box is ticked (data/around_the_clock.json, read when the trader starts). Outside 09:30-16:00 New York, orders are extended-hours limit orders limit_percent past the last price; one not filled in cancel_unfilled_after_seconds is cancelled. From 20:00 to 04:00 bars are built from Alpaca's overnight_feed quotes, polled every quote_poll_seconds.",
+        "limit_percent": 0.2,
+        "cancel_unfilled_after_seconds": 120,
+        "overnight_feed": "overnight",
+        "quote_poll_seconds": 10
     }
 }

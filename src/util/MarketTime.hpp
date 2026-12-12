@@ -72,6 +72,9 @@ namespace MarketTime
     // Minutes since midnight -> "HH:MM"
     std::string clock(int minute);
 
+    // "YYYY-MM-DD" -> its day of the week: 0 Sunday to 6 Saturday (-1 if unreadable)
+    int dayOfWeek(const std::string& date);
+
     // "HH:MM" -> minutes since midnight (-1 if unreadable)
     int minuteOfClock(const std::string& hoursAndMinutes);
 
