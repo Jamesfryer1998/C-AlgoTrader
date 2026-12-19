@@ -6,7 +6,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -17,6 +16,7 @@
 #include "MinuteReport.hpp"
 #include "StatusWriter.hpp"
 #include "StockLane.hpp"
+#include "../alpaca/FillLedger.hpp"
 #include "../data_access/BarFeed.hpp"
 #include "../oms/OrderManagement.hpp"
 #include "../oms/PerformanceTracker.hpp"
@@ -52,9 +52,9 @@ using json = nlohmann::json;
  *
  * 23/5 (the dashboard's 23/5 box, data/around_the_clock.json, read when it starts; live only): it also trades
  * outside regular hours. Night bars come from Alpaca's overnight quotes (AroundTheClockFeed), orders outside
- * 09:30-16:00 go as extended-hours limit orders (AlpacaBroker), positions are held through the evening and night
- * and closed at the regular close only before a weekend or holiday, and outside regular hours, when Alpaca won't
- * run a bracket's stop loss or take profit, the trader sells itself when the price crosses them.
+ * 09:30-16:00 go as extended-hours limit orders, no order has a bracket (AlpacaBroker), positions are held through
+ * the evening and night and closed at the regular close only before a weekend or holiday, and the trader runs
+ * each position's stop loss and take profit itself, selling when the price crosses them.
  *
  * Backtest (--backtest) is the same session with a BacktestStream feed and a BacktestSession broker, so the whole
  * process can be watched without the market open or orders reaching Alpaca. Records go to data/backtest/<day>/.
@@ -140,10 +140,10 @@ class LiveTrader
         bool closesToday() const { return !aroundTheClock || breakAfterToday; }
         void noteBreakAhead(const json& marketClock);
 
-        // 23/5, outside regular hours (or for a position opened then, which has no bracket): the order closing a
-        // position whose stop loss or take profit the price has crossed (Alpaca runs them only in regular hours).
+        // 23/5: the order closing a position whose stop loss or take profit the price has crossed. With 23/5 on,
+        // orders have no brackets (AlpacaBroker), so the trader runs them itself, in every session.
         // Caller holds tradingLock.
-        std::optional<Order> protectOutsideRegularHours(const StockLane& lane, const MarketCondition& bar, float held);
+        std::optional<Order> protectWithoutBrackets(const StockLane& lane, const MarketCondition& bar, float held);
         RiskEngine::SizingContext sizingContext(const std::string& ticker, float held);
         void collectResult();
 
@@ -182,6 +182,8 @@ class LiveTrader
         double startingEquity = 0;
         Result result;
         std::string lastEquityMinute;
+        std::unique_ptr<FillLedger> ledger;            // live: our P&L from Alpaca's real fills (pnl.csv)
+        std::map<std::string, double> lastPrices;      // each stock's last close, to mark what's held
         json savedPositions = json::object();
         AccountSnapshot lastAccount;
         std::chrono::steady_clock::time_point lastPerformanceSave;
@@ -218,9 +220,6 @@ class LiveTrader
         // 23/5 (see the class comment)
         bool aroundTheClock = false;
         std::atomic<bool> breakAfterToday{false};
-        // Stocks bought (or sold short) outside regular hours: no bracket at Alpaca, so the trader watches their
-        // stop loss and take profit itself in regular hours too, until they're flat (feed thread only)
-        std::set<std::string> enteredOutsideRegularHours;
 
         static std::atomic<bool> stopRequested;
         static std::atomic<bool> flattenRequested;

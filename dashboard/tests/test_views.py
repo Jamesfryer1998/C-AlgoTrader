@@ -277,3 +277,16 @@ def test_portfolio_status_line():
     assert views.portfolio_status("config/strategy.json", "picks from 2026-11-07") == \
         "TRADING config/strategy.json  ◆  SWITCHING TO picks from 2026-11-07 ONCE THE MARKET'S CLOSED AND NOTHING'S HELD"
     assert views.portfolio_status("picks from 2026-11-07", "picks from 2026-11-07") == "TRADING picks from 2026-11-07"
+
+
+def test_live_tab_shows_this_traders_own_pnl_when_it_has_one(project, backtest_folder):
+    from dashboard import pnl
+    status = records.status(backtest_folder)
+    trades = records.trades(backtest_folder)
+    own = pnl.Summary(total=-12.5, realised=-20.0, unrealised=7.5, today=3.25, since="2026-12-18 10:30:00")
+    kpis = {k.title: k for k in views.live_kpis(status, trades, BACKTEST_DAY, own)}
+    assert kpis["P&L"].value == "-$12.50"
+    assert "since 2026-12-18 10:30" in kpis["P&L"].detail and "realised" in kpis["P&L"].detail
+    assert kpis[views.TODAY_KPI].value == "+$3.25"
+    assert "shared" in kpis["Account"].detail or kpis["Account"].detail == "our estimate"
+    assert "Realised P&L" not in kpis and "Equity" not in kpis

@@ -263,3 +263,41 @@ def test_latency_apart_for_entries_and_exits_and_by_day(tmp_path):
 
     by_day = metrics.latency_by_day(trades)
     assert list(by_day["day"]) == ["2026-11-13", "2026-11-12"] and list(by_day["orders"]) == [3, 1]
+
+
+# ---------- This trader's own P&L (pnl.csv from Alpaca's fills) and RESET P&L ----------
+
+def write_pnl(folder, rows):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / records.PNL_FILE).write_text(
+        "time,realised,unrealised,total\n" + "".join(f"{t},{r},{u},{r + u}\n" for t, r, u in rows))
+
+
+def test_without_pnl_csv_theres_no_own_pnl(tmp_path):
+    from dashboard import pnl
+    assert pnl.summary(tmp_path) is None
+    assert pnl.daily(tmp_path).empty
+
+
+def test_own_pnl_counts_today_from_the_days_start(tmp_path):
+    from dashboard import pnl
+    write_pnl(tmp_path, [("2026-12-17 15:00:00", 10, 0), ("2026-12-17 15:59:00", 20, 0),   # Thursday: +20
+                         ("2026-12-17 21:00:00", 20, -5),                                   # Friday's night
+                         ("2026-12-18 10:00:00", 30, 2)])
+    summary = pnl.summary(tmp_path)
+    assert summary.total == 32 and summary.realised == 30 and summary.unrealised == 2
+    assert summary.today == 12                     # Friday (from Thursday 20:00) against Thursday's 20
+    assert list(pnl.daily(tmp_path)["pnl"]) == [20, 12]
+
+
+def test_reset_counts_from_zero_from_then(tmp_path):
+    from dashboard import pnl
+    write_pnl(tmp_path, [("2026-12-17 15:00:00", -1990, 0), ("2026-12-18 10:00:00", -2000, 50)])
+    pnl.reset(tmp_path, datetime(2026, 12, 18, 15, 30, tzinfo=timezone.utc))   # 10:30 New York
+    summary = pnl.summary(tmp_path)
+    assert summary.total == 0 and summary.since == "2026-12-18 10:30:00"
+    write_pnl(tmp_path, [("2026-12-17 15:00:00", -1990, 0), ("2026-12-18 10:00:00", -2000, 50),
+                         ("2026-12-18 11:00:00", -1980, 40)])
+    summary = pnl.summary(tmp_path)
+    assert summary.total == 10 and summary.realised == 20 and summary.unrealised == -10 and summary.today == 10
+    assert list(pnl.daily(tmp_path)["pnl"]) == [10]

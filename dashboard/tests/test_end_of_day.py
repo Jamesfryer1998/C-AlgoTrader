@@ -188,3 +188,25 @@ def test_ticked_a_trader_holding_other_stocks_isnt_restarted(project):
     done = screen.then("2026-11-14-1")
     assert picks.loaded_run(project) == "2026-11-14-1" and control.restarts == 0   # it switches once flat
     assert "PEP" in done and "Not restarted" in done
+
+
+def test_a_day_whose_backtest_never_appears_doesnt_hold_up_the_rest(project):
+    traded(project, "2026-11-09", DAY)
+    control = FakeControl()
+    backtests = end_of_day.EndOfDayBacktests(project, control)
+    assert backtests.check(AFTER_THE_CLOSE) == "2026-11-09"
+    control.jobs["2026-11-09"].state = "done"                       # finished, but made no backtest
+    a_minute_later = AFTER_THE_CLOSE.replace(minute=AFTER_THE_CLOSE.minute + 1)
+    assert backtests.check(a_minute_later) == DAY                   # the next day goes, not the same one again
+    control.jobs[DAY].state = "done"
+    backtested(project, DAY, a_minute_later)
+    assert backtests.check(a_minute_later.replace(minute=a_minute_later.minute + 1)) != "2026-11-09"   # an hour
+
+
+def test_the_night_session_belongs_to_the_next_trading_day(project):
+    # 23/5: Sunday 20:00 is Monday's night; Friday 20:00 would be Monday's too, never a weekend day
+    (project.live_records / records.EQUITY_FILE).write_text(
+        "time,equity\n2026-12-13 20:00:00,99000\n2026-12-14 03:00:00,99010\n2026-12-14 15:00:00,99020\n"
+        "2026-12-14 20:30:00,99030\n")
+    assert list(records.equity(project.live_records)["day"]) == ["2026-12-14", "2026-12-14", "2026-12-14",
+                                                                  "2026-12-15"]

@@ -5,6 +5,11 @@
     positions.csv      what we hold
     performance.json   our P&L estimate and the broker's figures
     equity.csv         the account's value once a minute
+    fills.csv          what Alpaca actually filled of this trader's orders (FillLedger), the P&L's source
+    pnl.csv            this trader's own P&L once a minute: realised, unrealised (marked at the last price), total
+
+A record's `day` is the trading day it belongs to: with 23/5 the night session from 20:00 belongs to the next
+trading day (Sunday 20:00 is Monday's), as Alpaca counts it.
 
 Every reader copes with a missing or half-written file (the trader may be writing it) by returning nothing.
 """
@@ -21,6 +26,8 @@ TRADES_FILE = "trades.csv"
 POSITIONS_FILE = "positions.csv"
 PERFORMANCE_FILE = "performance.json"
 EQUITY_FILE = "equity.csv"
+FILLS_FILE = "fills.csv"
+PNL_FILE = "pnl.csv"
 LOG_FILE = "trader.log"
 
 # trades.csv's status column
@@ -33,6 +40,11 @@ TRADE_COLUMNS = ["our_id", "time", "sent_at_utc", "strategy", "ticker", "side", 
 ENTRY, EXIT = "entry", "exit"   # order_path: an exit cancels the position's stop loss and take profit first
 EQUITY_COLUMNS = ["time", "equity"]
 POSITION_COLUMNS = ["ticker", "quantity", "avg_price"]
+PNL_COLUMNS = ["time", "realised", "unrealised", "total"]
+FILL_COLUMNS = ["time", "broker_order_id", "client_order_id", "ticker", "side", "quantity", "price"]
+
+NIGHT_SESSION_HOUR = 20      # New York: from 20:00 a record belongs to the next trading day
+SATURDAY, SUNDAY = 5, 6
 
 
 def read_json(path: Path) -> dict:
@@ -53,6 +65,18 @@ def read_csv(path: Path, columns: list[str]) -> pd.DataFrame:
     return frame[columns]
 
 
+def trading_day(times: pd.Series) -> pd.Series:
+    """The trading day of each "YYYY-MM-DD HH:MM:SS" New York time: its date, or the next weekday's from 20:00
+    (the night session), and a weekend's Monday."""
+    times = times.astype(str)
+    dates = pd.to_datetime(times.str[:10], errors="coerce")
+    hours = pd.to_numeric(times.str[11:13], errors="coerce").fillna(0)
+    dates = dates + pd.to_timedelta((hours >= NIGHT_SESSION_HOUR).astype(int), unit="D")
+    weekday = dates.dt.dayofweek
+    dates = dates + pd.to_timedelta((weekday == SATURDAY) * 2 + (weekday == SUNDAY) * 1, unit="D")
+    return dates.dt.strftime("%Y-%m-%d").fillna(times.str[:10])
+
+
 def status(folder: Path) -> dict:
     return read_json(folder / STATUS_FILE)
 
@@ -62,12 +86,12 @@ def performance(folder: Path) -> dict:
 
 
 def trades(folder: Path) -> pd.DataFrame:
-    """Every order, oldest first, with `day` (New York date) and numbers as numbers."""
+    """Every order, oldest first, with its trading `day` and numbers as numbers."""
     frame = read_csv(folder / TRADES_FILE, TRADE_COLUMNS)
     for column in ["quantity", "price", "stop_loss", "take_profit", "round_trip_ms", "requests", "send_ms", "connect_ms"]:
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
     frame["time"] = frame["time"].astype(str)
-    frame["day"] = frame["time"].str[:10]
+    frame["day"] = trading_day(frame["time"])
     return frame
 
 
@@ -79,12 +103,33 @@ def positions(folder: Path) -> pd.DataFrame:
 
 
 def equity(folder: Path) -> pd.DataFrame:
-    """The account's value each minute, with `day`."""
+    """The account's value each minute, with its trading `day`."""
     frame = read_csv(folder / EQUITY_FILE, EQUITY_COLUMNS)
     frame["equity"] = pd.to_numeric(frame["equity"], errors="coerce")
     frame = frame.dropna(subset=["equity"])
     frame["time"] = frame["time"].astype(str)
-    frame["day"] = frame["time"].str[:10]
+    frame["day"] = trading_day(frame["time"])
+    return frame.reset_index(drop=True)
+
+
+def pnl(folder: Path) -> pd.DataFrame:
+    """This trader's own P&L each minute (pnl.csv), with its trading `day`. Empty if it hasn't written one."""
+    frame = read_csv(folder / PNL_FILE, PNL_COLUMNS)
+    for column in ["realised", "unrealised", "total"]:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["total"])
+    frame["time"] = frame["time"].astype(str)
+    frame["day"] = trading_day(frame["time"])
+    return frame.reset_index(drop=True)
+
+
+def fills(folder: Path) -> pd.DataFrame:
+    """What Alpaca actually filled of this trader's orders (fills.csv), oldest first, with its trading `day`."""
+    frame = read_csv(folder / FILLS_FILE, FILL_COLUMNS)
+    for column in ["quantity", "price"]:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame["time"] = frame["time"].astype(str)
+    frame["day"] = trading_day(frame["time"])
     return frame.reset_index(drop=True)
 
 

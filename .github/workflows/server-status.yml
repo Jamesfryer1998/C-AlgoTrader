@@ -36,7 +36,13 @@ jobs:
               print("due picks:", end_of_day.due_picks_days(project, now))
           except Exception:
               traceback.print_exc()
-          for day in sorted(days)[-8:]:
+          import os, time
+          folder = project.root / "data" / "backtest"
+          print("recent backtests:", sorted(((d.name, time.strftime("%m-%d %H:%M", time.gmtime((d / "equity.csv").stat().st_mtime))) for d in folder.iterdir() if (d / "equity.csv").exists()))[-8:])
+          print("picks backtests:", sorted(p.name for p in (project.root / "data" / "picks").rglob("equity.csv"))[-5:] if (project.root / "data" / "picks").exists() else None)
+          from dashboard import pnl
+          print("own pnl:", pnl.summary(project.live_records))
+          for day in sorted(days)[-3:]:
               try:
                   start = comparison.live_start(project.live_records, day)
                   print(day, "live start:", start.describe())

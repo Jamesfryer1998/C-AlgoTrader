@@ -20,5 +20,10 @@
         "cancel_unfilled_after_seconds": 120,
         "overnight_feed": "overnight",
         "quote_poll_seconds": 10
+    },
+    "pnl": {
+        "_comment": "The live trader's own P&L (FillLedger): every poll_seconds it asks Alpaca what it filled of this trader's orders (client order ids starting algo-) over the last lookback_days, records each fill once in data/live/fills.csv, and writes realised, unrealised and total P&L to data/live/pnl.csv each minute. The Alpaca account is shared with other projects, so its equity isn't this trader's.",
+        "poll_seconds": 60,
+        "lookback_days": 7
     }
 }
