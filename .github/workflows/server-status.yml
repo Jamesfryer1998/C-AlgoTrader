@@ -1,7 +1,7 @@
 name: Server status
 
 # Runs ON the home server (self-hosted runner `algo-trader`), started by pushing to ops/server-status.
-# This one: the end-of-day backtest folders, running backtests, and the trader's night exits
+# This one: replays the end-of-day scheduler's choices on the live records, read-only (starts nothing)
 on:
   workflow_dispatch:
   push:
@@ -11,18 +11,41 @@ jobs:
   status:
     runs-on: [self-hosted, algo-trader]
     timeout-minutes: 10
-    env:
-      DATA: /var/lib/algo-trader/data
     steps:
-      - name: Backtests
+      - name: Replay the end-of-day check
         run: |
           set +e
-                    for d in 2026-12-11 2026-12-13 2026-12-14 2026-12-15 2026-12-18; do echo "== $d"; ls -la --time-style=long-iso "$DATA/backtest/$d" 2>/dev/null | tail -6; tail -25 "$DATA/backtest/$d/trader.log" 2>/dev/null; done
-          echo "--- processes"; ps -eo pid,lstart,args | grep -E "algo_trader_app|_app " | grep -v grep
-          echo "--- dashboard jobs (from its HTTP)"; curl -s -m 10 http://localhost:8050/ -o /dev/null -w "%{http_code}\n"
-      - name: Trader's night exits
-        if: always()
-        run: |
-          set +e
-          grep -E "Cancelled|insufficient|protection|BRK.B.*(SELL|BUY)|extended" "$DATA/live/trader.log" | tail -40 | cut -c1-300
-          grep -c "Cancelled .*extended-hours order" "$DATA/live/trader.log"
+          ps -eo pid,lstart,args | grep -E "gunicorn" | grep -v grep | head -3
+          PY=$(ls /opt/algo-trader/app/.venv/bin/python 2>/dev/null || ls /opt/algo-trader/venv/bin/python 2>/dev/null || echo python3)
+          echo "python: $PY"
+          cd /opt/algo-trader/app && sudo -n -u algo true 2>/dev/null; $PY - <<'PY'
+          import traceback
+          from datetime import datetime, timezone
+          from dashboard import comparison, end_of_day, metrics, picks, records
+          from dashboard.project import Project
+          project = Project.find()
+          print("project", project.root, "live", project.live_records)
+          now = datetime.now(timezone.utc)
+          days = comparison.traded_days(project.live_records)
+          print("traded days (newest first):", days[:10])
+          try:
+              print("due:", end_of_day.due_days(project, now))
+          except Exception:
+              traceback.print_exc()
+          try:
+              print("due picks:", end_of_day.due_picks_days(project, now))
+          except Exception:
+              traceback.print_exc()
+          for day in sorted(days)[-8:]:
+              try:
+                  start = comparison.live_start(project.live_records, day)
+                  print(day, "live start:", start.describe())
+              except Exception:
+                  print(day, "live start FAILED"); traceback.print_exc()
+              try:
+                  print(day, "picks for day:", bool(picks.picks_for_day(project, day)),
+                        "picks backtest made:", end_of_day.made_at(picks.backtest_folder(project, day)),
+                        "live backtest made:", end_of_day.made_at(project.backtest_records(day)))
+              except Exception:
+                  print(day, "picks FAILED"); traceback.print_exc()
+          PY
