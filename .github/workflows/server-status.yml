@@ -1,7 +1,7 @@
 name: Server status
 
 # Runs ON the home server (self-hosted runner `algo-trader`), started by pushing to ops/server-status.
-# This one: replays the end-of-day scheduler's choices on the live records, read-only (starts nothing)
+# This one: what backtest is running now, and the picks backtests' folders
 on:
   workflow_dispatch:
   push:
@@ -12,46 +12,10 @@ jobs:
     runs-on: [self-hosted, algo-trader]
     timeout-minutes: 10
     steps:
-      - name: Replay the end-of-day check
+      - name: Running backtests and picks folders
         run: |
           set +e
-          ps -eo pid,lstart,args | grep -E "gunicorn" | grep -v grep | head -3
-          PY=/opt/algo-trader/env/bin/python
-          echo "python: $PY"
-          cd /opt/algo-trader/app && sudo -n -u algo true 2>/dev/null; $PY - <<'PY'
-          import traceback
-          from datetime import datetime, timezone
-          from dashboard import comparison, end_of_day, metrics, picks, records
-          from dashboard.project import Project
-          project = Project.find()
-          print("project", project.root, "live", project.live_records)
-          now = datetime.now(timezone.utc)
-          days = comparison.traded_days(project.live_records)
-          print("traded days (newest first):", days[:10])
-          try:
-              print("due:", end_of_day.due_days(project, now))
-          except Exception:
-              traceback.print_exc()
-          try:
-              print("due picks:", end_of_day.due_picks_days(project, now))
-          except Exception:
-              traceback.print_exc()
-          import os, time
-          folder = project.root / "data" / "backtest"
-          print("recent backtests:", sorted(((d.name, time.strftime("%m-%d %H:%M", time.gmtime((d / "equity.csv").stat().st_mtime))) for d in folder.iterdir() if (d / "equity.csv").exists()))[-8:])
-          print("picks backtests:", sorted(p.name for p in (project.root / "data" / "picks").rglob("equity.csv"))[-5:] if (project.root / "data" / "picks").exists() else None)
-          from dashboard import pnl
-          print("own pnl:", pnl.summary(project.live_records))
-          for day in sorted(days)[-3:]:
-              try:
-                  start = comparison.live_start(project.live_records, day)
-                  print(day, "live start:", start.describe())
-              except Exception:
-                  print(day, "live start FAILED"); traceback.print_exc()
-              try:
-                  print(day, "picks for day:", bool(picks.picks_for_day(project, day)),
-                        "picks backtest made:", end_of_day.made_at(picks.backtest_folder(project, day)),
-                        "live backtest made:", end_of_day.made_at(project.backtest_records(day)))
-              except Exception:
-                  print(day, "picks FAILED"); traceback.print_exc()
-          PY
+          ps -eo pid,etime,args | grep -E "algo_trader_app" | grep -v grep
+          cd /opt/algo-trader/app/data/picks && find . -maxdepth 3 -newer /opt/algo-trader/app/data/live/positions.csv -printf "%TY-%Tm-%Td %TH:%TM %p\n" | sort | tail -20
+          ls /opt/algo-trader/app/data/picks | head -30
+          ls -la --time-style=long-iso /opt/algo-trader/app/data/picks/*/ 2>/dev/null | grep -E "backtest|^/" | tail -30
