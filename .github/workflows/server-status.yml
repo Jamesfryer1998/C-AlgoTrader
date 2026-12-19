@@ -1,8 +1,7 @@
 name: Server status
 
 # Runs ON the home server (self-hosted runner `algo-trader`), started by pushing to ops/server-status.
-# This one presses RUN RESEARCH for the 04:00 study on the running dashboard (exactly as the button does: the
-# dashboard starts the app, the workflow never touches /etc/algo-trader.env), then follows it to the end.
+# This one: why end-of-day backtests stopped, and what the P&L is built from
 on:
   workflow_dispatch:
   push:
@@ -11,45 +10,35 @@ on:
 jobs:
   status:
     runs-on: [self-hosted, algo-trader]
-    timeout-minutes: 120
+    timeout-minutes: 10
     env:
       DATA: /var/lib/algo-trader/data
-      STUDY: four_am
     steps:
-      - uses: actions/checkout@v4
-      - name: Press RUN RESEARCH (four_am) on the dashboard
+      - name: Live records
         run: |
+          ls -la "$DATA" "$DATA/live" | head -60
+          echo "--- status.json (no secrets in it)"; python3 -c "
+          import json; s=json.load(open('$DATA/live/status.json'))
+          for k,v in s.items():
+              t=json.dumps(v); print(k, ':', t[:600])
+          "
+          echo "--- performance.json"; head -c 3000 "$DATA/live/performance.json"; echo
+          echo "--- equity.csv"; head -3 "$DATA/live/equity.csv"; tail -5 "$DATA/live/equity.csv"; wc -l "$DATA/live/equity.csv"
           python3 - <<'PY'
-          import json, urllib.request
-          BASE = "http://localhost:8050"
-          callbacks = json.load(urllib.request.urlopen(BASE + "/_dash-dependencies"))
-          run = next(c for c in callbacks if "research-status.children" in c["output"])
-          outputs = [{"id": o.split(".")[0], "property": o.split(".")[1]} for o in run["output"].strip(".").split("...")]
-          body = {"output": run["output"], "outputs": outputs,
-                  "inputs": [{"id": "fast", "property": "n_intervals", "value": 1},
-                             {"id": "run-research", "property": "n_clicks", "value": 1},
-                             {"id": "research-holdout-confirm", "property": "n_clicks", "value": None},
-                             {"id": "research-clear-confirm", "property": "n_clicks", "value": None},
-                             {"id": "research-study", "property": "value", "value": "four_am"}],
-                  "state": [{"id": "tabs", "property": "active_tab", "value": "research"}],
-                  "changedPropIds": ["run-research.n_clicks"]}
-          request = urllib.request.Request(BASE + "/_dash-update-component", data=json.dumps(body).encode(),
-                                           headers={"Content-Type": "application/json"})
-          reply = json.load(urllib.request.urlopen(request))
-          print("dashboard says:", json.dumps(reply["response"]["research-status"]["children"])[:500])
+          import csv, collections
+          rows = list(csv.reader(open("/var/lib/algo-trader/data/live/equity.csv")))[1:]
+          days = collections.OrderedDict()
+          for t, e in rows:
+              d = t[:10]
+              days.setdefault(d, [t, e, t, e]); days[d][2:] = [t, e]
+          for d, (t0, e0, t1, e1) in list(days.items())[-16:]:
+              print(d, t0[11:16], e0, "->", t1[11:16], e1)
           PY
-      - name: Follow the run
+          echo "--- trades.csv"; head -2 "$DATA/live/trades.csv"; tail -30 "$DATA/live/trades.csv"; wc -l "$DATA/live/trades.csv"
+          echo "--- positions.csv"; cat "$DATA/live/positions.csv" | head -20
+      - name: End-of-day backtests
         run: |
-          for i in $(seq 1 110); do
-            sleep 60
-            state=$(python3 -c "import json;p=json.load(open('$DATA/$STUDY/progress.json'));print(p.get('state'),p.get('stage'),p.get('done'),'/',p.get('total'))" 2>/dev/null || echo "no progress yet")
-            echo "$(date -u +%H:%M) $state"
-            case "$state" in finished*|failed*) break;; esac
-          done
-      - name: Results
-        if: always()
-        run: |
-          cat "$DATA/$STUDY/progress.json" 2>/dev/null; echo
-          python3 deploy/research_summary.py "$DATA/$STUDY/report.json"
-          echo "--- $STUDY.log"; grep -v "^\s*$" "$DATA/$STUDY/$STUDY.log" 2>/dev/null | grep -vi "key\|secret" | tail -120 || echo "no log"
-          ls "$DATA/$STUDY/minute" 2>/dev/null | wc -l
+          ls -la --time-style=long-iso "$DATA/backtests" 2>/dev/null | tail -25 || ls "$DATA"
+          for d in $(ls -d "$DATA"/backtests/* 2>/dev/null | tail -6); do echo "$d"; ls -la --time-style=long-iso "$d" | head -8; done
+          echo "--- dashboard log"
+          sudo -n journalctl -u algo-trader-dashboard --since "10 days ago" --no-pager 2>/dev/null | grep -E "End-of-day|Weekly|Traceback|Error|error|failed|Weekend picks" | tail -60 || echo "no journal access"
