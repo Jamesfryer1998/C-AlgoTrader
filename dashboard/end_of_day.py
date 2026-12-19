@@ -11,7 +11,8 @@ restarted trader wouldn't manage; then it switches by itself once it holds nothi
 It runs inside the dashboard (on the home server, the dashboard's service is always up), checking once a
 minute. A day is due once its bars are all in at Alpaca (the free data is 16 minutes behind the close) and it
 has no backtest made since then: one run during the day stopped where the day was, so it's run again.
-One backtest at a time; a failed one is tried again an hour later. The trader itself is never touched.
+One backtest at a time. One that fails, or finishes without making the day's backtest (so the day would still be
+due), is tried again an hour later, and the other due days go first meanwhile. The trader itself is never touched.
 """
 
 from __future__ import annotations
@@ -82,6 +83,7 @@ class EndOfDayBacktests:
         self.control = control
         self.screen = screen
         self.failed_at: dict[str, datetime] = {}
+        self.started_at: dict[str, datetime] = {}
 
     def check(self, now: datetime) -> str | None:
         """Start the next due job, if none is running. Returns its name."""
@@ -100,13 +102,14 @@ class EndOfDayBacktests:
         due = [(day, day, lambda day: live(self.project.live_records, day)) for day in due_days(self.project, now)]
         due += [(picks_job(day), day, self._picks_start) for day in due_picks_days(self.project, now)]
         for name, day, start_of in due:
-            failed = self.failed_at.get(name)
-            if failed and now - failed < RETRY_AFTER:
-                continue
+            failed, started = self.failed_at.get(name), self.started_at.get(name)
+            if (failed and now - failed < RETRY_AFTER) or (started and now - started < RETRY_AFTER):
+                continue   # failed, or ran and the day's still due: an hour's wait, so the rest aren't starved
             self.failed_at.pop(name, None)
             start = start_of(day)
             print(f"End-of-day backtest {name} {start.describe()}", flush=True)
             self.control.run_backtest(day, start, name)
+            self.started_at[name] = now
             return name
         return None
 

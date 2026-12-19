@@ -23,7 +23,7 @@ from dash import ALL, ClientsideFunction, Dash, Input, Output, State, ctx, dcc, 
 from . import comparison, metrics, picks, records, report, research, server, views
 from .end_of_day import EndOfDayBacktests
 from .project import Project
-from . import trader
+from . import pnl, trader
 from .trader import TraderControl
 
 HOST = "127.0.0.1"   # this computer only
@@ -300,7 +300,8 @@ def layout() -> html.Div:
                   html.Div([html.Div(dbc.Checkbox(id="around-the-clock", label=AROUND_THE_CLOCK_LABEL, value=False,
                                                   className="around-the-clock"), id="around-the-clock-box"),
                             key("START", "start", views.POSITIVE), key("STOP", "stop", views.MUTED),
-                            key("FLATTEN", "flatten", views.NEGATIVE)], className="bar-keys")], className="bar-line"),
+                            key("FLATTEN", "flatten", views.NEGATIVE),
+                            key("RESET P&L", "reset-pnl", views.MUTED)], className="bar-keys")], className="bar-line"),
         html.Div(id="kpis", className="bar-line kpi-line"),
     ], className="status-bar")
 
@@ -361,6 +362,9 @@ def layout() -> html.Div:
                 "Backtest the final year too? It's meant to be looked at once, when the rules are settled: the first "
                 "time is recorded, and after that its result no longer counts as an unseen test.", "Open it",
                 views.NEGATIVE),
+        confirm("reset-pnl", "Reset P&L",
+                "Count this trader's P&L from zero from now? Its trades and fills stay in the records; only where "
+                "the P&L, today's P&L and the daily history count from changes.", "Reset", views.NEGATIVE),
         confirm("flatten", "Flatten and stop",
                 "Send an order closing every position at market, then stop the trader?", "Flatten", views.NEGATIVE),
         dcc.Interval(id="fast", interval=LIVE_REFRESH_MS),
@@ -418,7 +422,8 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
         status, trades, equity, day = live_day()
         sent = SentParts(sent_before)
         head = views.header(project, status, now())
-        kpis = views.live_kpis(status, trades, day)
+        own = pnl.summary(project.live_records)
+        kpis = views.live_kpis(status, trades, day, own)
         header = (head.mode.upper(), head.mode_tone, head.state.upper(), head.state_tone, head.market.upper(),
                   sent.update("kpis", [k for k in kpis if k.title != views.TODAY_KPI],
                               lambda bar: segments([kpi_segment(k) for k in bar])),
@@ -428,9 +433,12 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
         if active != LIVE:   # the hidden tab keeps what it shows, and catches up when it's opened again
             return (*header, *[no_update] * 6, sent.fingerprints)
 
-        todays_equity = equity[equity["day"] == day]
-        live = (sent.update("equity", (day, todays_equity.values.tolist()),
-                            lambda _: views.equity_figure([("Equity", todays_equity, views.LIVE_COLOUR)], day)),
+        if own is not None:   # this trader's own P&L today, not the shared account's value
+            todays_curve, curve_name = pnl.todays_curve(project.live_records, day), "P&L"
+        else:
+            todays_curve, curve_name = equity[equity["day"] == day], "Equity"
+        live = (sent.update("equity", (day, curve_name, todays_curve.values.tolist()),
+                            lambda _: views.equity_figure([(curve_name, todays_curve, views.LIVE_COLOUR)], day)),
                 sent.update("pnl", next(k for k in kpis if k.title == views.TODAY_KPI), big_number),
                 sent.update("positions", views.positions_table(status, project.risk), table),
                 sent.update("tape", views.trades_table(trades, day), table),
@@ -472,13 +480,20 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
     def toggle_flatten(*_):
         return ctx.triggered_id == "flatten"
 
+    @app.callback(Output("reset-pnl-modal", "is_open"),
+                  Input("reset-pnl", "n_clicks"), Input("reset-pnl-cancel", "n_clicks"),
+                  Input("reset-pnl-confirm", "n_clicks"), prevent_initial_call=True)
+    def toggle_reset_pnl(*_):
+        return ctx.triggered_id == "reset-pnl"
+
     @app.callback(Output("message", "children"),
                   Input("start-confirm", "n_clicks"), Input("stop", "n_clicks"), Input("flatten-confirm", "n_clicks"),
-                  prevent_initial_call=True)
+                  Input("reset-pnl-confirm", "n_clicks"), prevent_initial_call=True)
     def act(*_):
         if not ctx.triggered or not ctx.triggered[0]["value"]:
             return no_update
-        action = {"start-confirm": control.start, "stop": control.stop, "flatten-confirm": control.flatten}
+        action = {"start-confirm": control.start, "stop": control.stop, "flatten-confirm": control.flatten,
+                  "reset-pnl-confirm": lambda: pnl.reset(project.live_records, now())}
         result = action[ctx.triggered_id]()
         return dbc.Alert(f"> {result}", duration=MESSAGE_MS, className="message-line")
 
@@ -532,7 +547,7 @@ def create_app(project: Project, end_of_day_backtests: bool = False) -> Dash:
             return (*[no_update] * 6, sent_before)
         sent = SentParts(sent_before)
         trades, equity = records.trades(project.live_records), records.equity(project.live_records)
-        history = metrics.day_history(trades, equity)
+        history = metrics.day_history(trades, equity, pnl.daily(project.live_records))
         days = list(history["day"])
         day = chosen_day if chosen_day in days else (days[0] if days else None)
         intraday = equity[equity["day"] == day] if day else equity.iloc[0:0]

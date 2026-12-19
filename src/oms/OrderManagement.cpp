@@ -9,8 +9,6 @@
 
 namespace
 {
-    // Our id for an order, sent to the broker: algo-<our number>-<unix time>
-    const std::string CLIENT_ORDER_ID_PREFIX = "algo-";
 
     // Strategy name on trades that record a change the broker made by itself
     const std::string BROKER_ADJUSTMENT = "broker";

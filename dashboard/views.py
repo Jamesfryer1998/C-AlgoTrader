@@ -165,7 +165,9 @@ def today(status: dict, trades: pd.DataFrame, equity: pd.DataFrame) -> str:
     return ""
 
 
-def live_kpis(status: dict, trades: pd.DataFrame, day: str) -> list[Kpi]:
+def live_kpis(status: dict, trades: pd.DataFrame, day: str, own: "pnl.Summary | None" = None) -> list[Kpi]:
+    """own: this trader's P&L from Alpaca's real fills (pnl.summary). Without it (an older trader's records), the
+    account's figures and the trader's own estimate, as before: the account is shared with other projects."""
     account = status.get("account", {}) if status else {}
     estimate = status.get("estimate", {}) if status else {}
     has_account = bool(account.get("available"))
@@ -178,13 +180,23 @@ def live_kpis(status: dict, trades: pd.DataFrame, day: str) -> list[Kpi]:
     sent = int((orders["status"] == records.SENT).sum())
     blocked = int((orders["status"] == records.BLOCKED).sum())
     rejected = int((orders["status"] == records.REJECTED).sum())
-    return [
-        Kpi("Equity", money(equity), "Alpaca" if has_account else "our estimate"),
-        Kpi(TODAY_KPI, signed_money(today_pnl), percent(today_pnl / (equity - today_pnl) * 100, signed=True)
-            if not missing(today_pnl) and not missing(equity) and equity - today_pnl else "", tone_of(today_pnl)),
-        Kpi("Realised P&L", signed_money(estimate.get("realised_pnl")),
-            f"{estimate.get('closed_trades', 0)} closed, {percent(estimate.get('win_rate_percent'), 0)} won",
-            tone_of(estimate.get("realised_pnl"))),
+    if own is not None:
+        since = f"since {own.since[:16]}" if own.since else "since it began"
+        money_kpis = [
+            Kpi("Account", money(equity), "Alpaca, shared with other projects" if has_account else "our estimate"),
+            Kpi(TODAY_KPI, signed_money(own.today), "ours, from Alpaca's fills", tone_of(own.today)),
+            Kpi("P&L", signed_money(own.total),
+                f"{since}: {signed_money(own.realised)} realised, {signed_money(own.unrealised)} open",
+                tone_of(own.total))]
+    else:
+        money_kpis = [
+            Kpi("Equity", money(equity), "Alpaca" if has_account else "our estimate"),
+            Kpi(TODAY_KPI, signed_money(today_pnl), percent(today_pnl / (equity - today_pnl) * 100, signed=True)
+                if not missing(today_pnl) and not missing(equity) and equity - today_pnl else "", tone_of(today_pnl)),
+            Kpi("Realised P&L", signed_money(estimate.get("realised_pnl")),
+                f"{estimate.get('closed_trades', 0)} closed, {percent(estimate.get('win_rate_percent'), 0)} won",
+                tone_of(estimate.get("realised_pnl")))]
+    return money_kpis + [
         Kpi("Positions", str(len(held)), f"{money(gross, 0)} gross"),
         Kpi("Orders", str(sent), f"{blocked} blocked, {rejected} rejected",
             WARNING if rejected else PLAIN),

@@ -326,8 +326,10 @@ def _closed_summary(exits: pd.DataFrame) -> dict:
             "worst": float(exits["pnl"].min()) if count else None}
 
 
-def day_history(trades: pd.DataFrame, equity: pd.DataFrame) -> pd.DataFrame:
-    """One row per trading day: the account's start and end, P&L, worst fall, orders, wins. Newest first."""
+def day_history(trades: pd.DataFrame, equity: pd.DataFrame, own_pnl: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One row per trading day: the account's start and end, P&L, worst fall, orders, wins. Newest first.
+    own_pnl (day, pnl): this trader's own P&L for the days it covers (pnl.daily, from Alpaca's real fills), used
+    instead of the shared account's change in value; percent is then of the day's starting equity."""
     closed = closed_trades(trades)
     days = sorted(set(equity["day"]) | set(trades[trades["day"].str.len() == 10]["day"]))
     rows = []
@@ -355,6 +357,12 @@ def day_history(trades: pd.DataFrame, equity: pd.DataFrame) -> pd.DataFrame:
         })
         if end is not None:
             previous_close = end
+    if rows and own_pnl is not None and not own_pnl.empty:
+        own = dict(zip(own_pnl["day"], own_pnl["pnl"]))
+        for row in rows:
+            if row["day"] in own:
+                row["pnl"] = float(own[row["day"]])
+                row["pnl_percent"] = row["pnl"] / row["start_equity"] * 100 if row["start_equity"] else None
     return pd.DataFrame(rows).iloc[::-1].reset_index(drop=True) if rows else pd.DataFrame(
         columns=["day", "start_equity", "end_equity", "pnl", "pnl_percent", "max_drawdown_percent", "orders_sent",
                  "blocked", "rejected", "closed_trades", "win_rate_percent", "realised_pnl"])

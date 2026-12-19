@@ -9,7 +9,9 @@
 #include <sstream>
 #include <thread>
 #include "../alpaca/AlpacaApi.hpp"
+#include "../alpaca/AlpacaApi.hpp"
 #include "../alpaca/AlpacaStream.hpp"
+#include "../alpaca/FillLedger.hpp"
 #include "../alpaca/OvernightQuoteBars.hpp"
 #include "AroundTheClockFeed.hpp"
 #include "BacktestDownloader.hpp"
@@ -63,6 +65,8 @@ namespace
     const std::string FLATTEN_STRATEGY = "flatten";
 
     // 23/5: the dashboard's box ({"on": true} in data/), and the config section the broker and night feed read
+    const std::string ALPACA_KEY = "alpaca";
+    const std::string TRADING_URL_KEY = "trading_url";
     const std::string AROUND_THE_CLOCK_FILE = "around_the_clock.json";
     const std::string AROUND_THE_CLOCK = "around_the_clock";
     const std::string AROUND_THE_CLOCK_ON = "on";
@@ -143,6 +147,8 @@ LiveTrader::run()
     saveStatus(true);
     waitUntilFinished();
     stopFeed();
+    if (ledger)
+        ledger->pollIfDue(true);   // the last fills before stopping
     savePerformance(true);
     status.setState(STOPPED);
     saveStatus(true);
@@ -305,6 +311,14 @@ LiveTrader::openRecords()
         TradeStore::removeFiles(recordsDir);
 
     store = std::make_unique<TradeStore>(recordsDir);
+    if (!options.backtest)
+    {
+        // Our P&L from what Alpaca actually filled of our orders (the account is shared with other projects)
+        std::string tradingUrl = config.value(ALPACA_KEY, json::object()).value(TRADING_URL_KEY,
+                                                                                 AlpacaApi::PAPER_TRADING_URL);
+        ledger = std::make_unique<FillLedger>(config, tradingUrl, recordsDir);
+        ledger->pollIfDue(true);
+    }
     oms.setMarketData(lanes.front()->getMarketData());
     oms.enablePersistence(store.get(), &tracker);
     carryPositionsIn();
@@ -484,6 +498,8 @@ LiveTrader::waitUntilFinished()
         keepStatusFresh();
         closeQuietStocks();
         session->keepConnectionWarm();
+        if (ledger)
+            ledger->pollIfDue();
         if (readyToSwitchPortfolio())
         {
             switching = true;
@@ -649,12 +665,9 @@ LiveTrader::noteBreakAhead(const json& marketClock)
 }
 
 std::optional<Order>
-LiveTrader::protectOutsideRegularHours(const StockLane& lane, const MarketCondition& bar, float held)
+LiveTrader::protectWithoutBrackets(const StockLane& lane, const MarketCondition& bar, float held)
 {
-    if (held == 0)
-        enteredOutsideRegularHours.erase(bar.Ticker);
-    bool unbracketed = enteredOutsideRegularHours.count(bar.Ticker) > 0;
-    if (!aroundTheClock || held == 0 || (MarketTime::isRegularSession(bar.DateTime) && !unbracketed))
+    if (!aroundTheClock || held == 0)
         return std::nullopt;
     if (session->broker().hasPendingOrder(bar.Ticker))
         return std::nullopt;   // an exit (or entry) is still working: don't pile another on
@@ -694,7 +707,7 @@ LiveTrader::onBar(const MarketCondition& bar)
     if (phase == DayEnd::Phase::Close)                                        //    (near the close: flat)
         order = closeForTheDay(bar.Ticker, held, bar.Close, MarketTime::datePart(bar.DateTime));
     else if (!order)
-        order = protectOutsideRegularHours(lane, bar, held);                  //    (23/5: our own stop at night)
+        order = protectWithoutBrackets(lane, bar, held);                      //    (23/5: our own stops)
     else if (order)
     {
         order = lane.size(*order, sizingContext(bar.Ticker, held));           // 3. the risk engine sizes it
@@ -704,8 +717,6 @@ LiveTrader::onBar(const MarketCondition& bar)
     if (order)
     {
         sendOrder(lane, *order);                                              // 4. risk checks, then the broker
-        if (aroundTheClock && DayEnd::opensOrAdds(*order, held) && !MarketTime::isRegularSession(bar.DateTime))
-            enteredOutsideRegularHours.insert(bar.Ticker);                    //    (no bracket: watched by us)
     }
     double decisionMs = millisecondsSince(started);
 
@@ -729,9 +740,12 @@ LiveTrader::updateBook(const StockLane& lane, const MarketCondition& bar)
     oms.setMarketData(lane.getMarketData());
     oms.syncPosition(bar.Ticker);
     tracker.markPrice(bar.Ticker, bar.Close);
+    lastPrices[bar.Ticker] = bar.Close;
     if (bar.DateTime != lastEquityMinute)
     {
         tracker.recordEquity();
+        if (ledger)
+            ledger->recordPnl(bar.DateTime, lastPrices);
         lastEquityMinute = bar.DateTime;
     }
 }
