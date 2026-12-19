@@ -1,0 +1,38 @@
+{
+    "_comment": "four_am_app: the 04:00 restart. The pre-market opens at 04:00 with a burst of trading after the thin night (Massive counted trades jump from about 3,800 a minute to 60,000 in 23/5's first week). Does that first burst overshoot the night's last price, then settle back? The jump is the price 5 minutes into the pre-market against the night's last price; it's faded (or, to check, followed) and the trade is out later in the pre-market or at the 09:30 open. Rules fixed here BEFORE the first run (2026-12-12); nothing is tuned by it. The pre-market at 04:00 is years old, so there's history; what's new since 2026-12-06 is a liquid night before it on the exchanges, which may shrink the burst.",
+    "start": "2025-01-02",
+    "development_end": "2025-12-31",
+    "validation_end": "2026-06-30",
+    "end": "",
+    "data_start": "2024-09-03",
+
+    "_universe_comment": "overnight_app's stocks: the `stocks` with the most dollar volume over the formation_days before the start, kept for the whole study, and the funds.",
+    "universe": {"stocks": 20, "formation_days": 60, "min_price": 5.0, "prefilter_dollar_volume": 5000000, "load_dollar_volume": 100000000},
+    "funds": ["SPY", "QQQ", "IWM"],
+    "not_stocks": ["GLD", "IAU", "SLV", "GDX", "GDXJ", "USO", "UNG", "TLT", "IEF", "SHY", "BIL", "SGOV", "HYG",
+                   "LQD", "TBT", "TMF", "IBIT", "FBTC", "GBTC", "ETHA", "BITO", "BITX", "VXX",
+                   "UVXY", "SVXY", "EEM", "EFA", "FXI", "KWEB", "EWZ", "EWJ", "INDA", "VEA", "VWO",
+                   "DIA", "VTI", "VOO", "IVV", "RSP", "SPLG", "SCHD", "JEPI", "TQQQ", "SQQQ",
+                   "SPXL", "SPXS", "UPRO", "SH", "SDS", "TNA", "TZA", "SOXL", "SOXS", "SMH",
+                   "ARKK", "XBI", "KRE", "XOP"],
+
+    "_night_comment": "The night is overnight_app's (1-minute bars shared in data/overnight/minute/): 20:00 to 04:00, Alpaca's boats feed; its last price is where the jump is measured from. A stock with fewer than min_bars bars that night has none. Days with no night at all are skipped by every variant.",
+    "night": {"feed": "boats", "start": "20:00", "end": "04:00", "min_bars": 10},
+    "_pre_market_comment": "The pre-market's 1-minute bars (the usual history feed, SIP; data/four_am/minute/) from `start` to 09:30. The jump is to the price jump_minutes in, which is where the trade goes in. Each pre-market fill loses slippage_percent (as wide as the night: half Goldman Sachs' 36.5 basis-point first-night S&P 500 spread); a 09:30 exit loses day_slippage_percent.",
+    "pre_market": {"start": "04:00", "jump_minutes": 5, "slippage_percent": 0.18},
+    "day_slippage_percent": 0.03,
+    "night_slippage_percent": 0.18,
+    "starting_capital": 100000,
+    "random_seed": 7,
+
+    "_variants_comment": "fade: bet the jump overshot (short after a rise, buy after a fall); false follows it. threshold_percent: the smallest jump traded. exit: a New York time in the pre-market, or open (09:30). The control: as many trades, same sides and times, on random stocks from the list.",
+    "variants": [
+        {"name": "Fade a 0.5% 04:00 jump, out 04:30", "fade": true, "threshold_percent": 0.5, "exit": "04:30"},
+        {"name": "Fade a 0.5% 04:00 jump, out 05:00", "fade": true, "threshold_percent": 0.5, "exit": "05:00"},
+        {"name": "Fade a 0.5% 04:00 jump, out 09:30", "fade": true, "threshold_percent": 0.5, "exit": "open"},
+        {"name": "Follow a 0.5% 04:00 jump, out 09:30", "fade": false, "threshold_percent": 0.5, "exit": "open"},
+        {"name": "Fade a 1% 04:00 jump, out 05:00", "fade": true, "threshold_percent": 1.0, "exit": "05:00"}
+    ],
+
+    "gates": {"min_sharpe": 1.0, "min_lead_over_random": 0.5, "min_trades": 300, "min_deflated_sharpe": 0.95}
+}

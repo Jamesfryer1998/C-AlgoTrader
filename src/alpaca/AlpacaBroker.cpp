@@ -222,6 +222,21 @@ AlpacaBroker::buildProtectionJson(const Order& exitOrder)
     };
 }
 
+// The same order as a simple day order: no stop loss or take profit legs (with 23/5 on, LiveTrader runs them).
+// Alpaca keeps a bracket's legs on the regular-hours venues, where they can't be cancelled overnight; their
+// shares stay reserved, and a night exit is refused ("insufficient qty available").
+json
+AlpacaBroker::withoutBracket(json body)
+{
+    if (body.value("order_class", std::string()) != "bracket")
+        return body;
+    body.erase("order_class");
+    body.erase("take_profit");
+    body.erase("stop_loss");
+    body["time_in_force"] = DAY_ORDER;
+    return body;
+}
+
 json
 AlpacaBroker::buildExtendedHoursJson(const Order& order, double limitPercent)
 {
@@ -401,7 +416,7 @@ AlpacaBroker::sendExit(Order& order, json body)
               << order.getTicker() << " | id " << lastReceipt.brokerOrderId << " | status " << lastReceipt.brokerStatus
               << " | " << std::fixed << std::setprecision(1) << lastReceipt.roundTripMs << " ms" << std::endl;
 
-    json protection = body.value("extended_hours", false) ? json() : buildProtectionJson(order);
+    json protection = aroundTheClock ? json() : buildProtectionJson(order);   // 23/5: LiveTrader watches
     if (!protection.is_null())
     {
         HttpResult protect = client->post(tradingUrl + AlpacaApi::ORDERS_PATH, protection);
@@ -432,6 +447,8 @@ AlpacaBroker::placeOrder(Order order)
 {
     bool extended = sendsExtendedHoursOrders();
     json body = extended ? buildExtendedHoursJson(order, extendedLimitPercent) : buildOrderJson(order);
+    if (aroundTheClock && !extended)
+        body = withoutBracket(body);   // 23/5: legs can't be cancelled at night, so a night exit would be refused
     lastReceipt = OrderReceipt();
     lastReceipt.orderClass = body.value("order_class", "simple");
 

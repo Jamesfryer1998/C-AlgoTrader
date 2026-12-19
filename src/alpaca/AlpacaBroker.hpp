@@ -27,8 +27,9 @@ using json = nlohmann::json;
  *
  * Config "around_the_clock" (the dashboard's 23/5 box, see LiveTrader): with "on", an order sent outside regular
  * hours (09:30-16:00 New York) goes as Alpaca's extended hours want it: a limit order (limit_percent past the
- * last price, so it crosses the spread), extended_hours, no bracket (Alpaca only runs stop losses in regular
- * hours: LiveTrader watches them itself then). One still unfilled after cancel_unfilled_after_seconds is cancelled,
+ * last price, so it crosses the spread), extended_hours. With it on, no order has a bracket, in any session:
+ * Alpaca only runs the legs in regular hours and can't cancel them overnight, so their reserved shares would
+ * block a night exit. LiveTrader runs the stop losses and take profits itself instead. One still unfilled after cancel_unfilled_after_seconds is cancelled,
  * so a night order can't fill hours later at a price nobody chose.
  *
  * The "test" data feed always runs as a dry run, because its symbol (FAKEPACA) can't be traded.
@@ -99,6 +100,9 @@ class AlpacaBroker : public BrokerBase
         // The body for an order sent outside regular hours with around_the_clock on: a day limit order
         // limitPercent past the order's price (up for a buy, down for a sell), extended_hours, no bracket
         static json buildExtendedHoursJson(const Order& order, double limitPercent);
+
+        // `body` as a simple day order, without a bracket's stop loss and take profit (around_the_clock on)
+        static json withoutBracket(json body);
 
         // Is now outside regular hours, with around_the_clock on? (Orders then go as buildExtendedHoursJson.)
         bool sendsExtendedHoursOrders() const;

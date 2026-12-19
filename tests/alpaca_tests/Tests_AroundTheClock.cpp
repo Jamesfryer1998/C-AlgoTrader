@@ -79,3 +79,18 @@ TEST(AroundTheClockTests, AStaleQuoteMakesNothing)
     bars.addQuotes(quotes(old, 99, 101), A_MINUTE_LATER + 60, keep);
     EXPECT_TRUE(made.empty());
 }
+
+TEST(AroundTheClockTests, WithoutBracketIsASimpleDayOrder)
+{
+    Order buy(OrderType::BUY, "WMT", 3, 100.0f);
+    buy.setStopLoss(5);
+    buy.setTakeProfit(5);
+    json bracket = AlpacaBroker::buildOrderJson(buy);
+    ASSERT_EQ(bracket["order_class"], "bracket");
+    json simple = AlpacaBroker::withoutBracket(bracket);
+    EXPECT_FALSE(simple.contains("order_class"));
+    EXPECT_FALSE(simple.contains("stop_loss"));
+    EXPECT_FALSE(simple.contains("take_profit"));
+    EXPECT_EQ(simple["time_in_force"], "day");
+    EXPECT_EQ(simple["qty"], bracket["qty"]);
+}

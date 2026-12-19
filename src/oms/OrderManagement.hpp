@@ -17,6 +17,9 @@ using namespace std;
 class OrderManagement
 {
     public:
+        // Our id for an order, sent to the broker: algo-<our number>-<unix time> (FillLedger finds ours by it)
+        static inline const std::string CLIENT_ORDER_ID_PREFIX = "algo-";
+
         OrderManagement();
         ~OrderManagement();
         void removeOrder(int id);
