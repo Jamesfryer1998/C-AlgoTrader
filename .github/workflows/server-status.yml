@@ -16,11 +16,13 @@ jobs:
     steps:
       - name: Backtests
         run: |
-          ls -la --time-style=long-iso "$DATA/backtest" | tail -32
-          for d in 2026-12-09 2026-12-10 2026-12-11 2026-12-13 2026-12-14 2026-12-18; do echo "== $d"; ls -la --time-style=long-iso "$DATA/backtest/$d" 2>/dev/null | tail -6; tail -5 "$DATA/backtest/$d/trader.log" 2>/dev/null; done
+          set +e
+                    for d in 2026-12-11 2026-12-13 2026-12-14 2026-12-15 2026-12-18; do echo "== $d"; ls -la --time-style=long-iso "$DATA/backtest/$d" 2>/dev/null | tail -6; tail -25 "$DATA/backtest/$d/trader.log" 2>/dev/null; done
           echo "--- processes"; ps -eo pid,lstart,args | grep -E "algo_trader_app|_app " | grep -v grep
           echo "--- dashboard jobs (from its HTTP)"; curl -s -m 10 http://localhost:8050/ -o /dev/null -w "%{http_code}\n"
       - name: Trader's night exits
+        if: always()
         run: |
+          set +e
           grep -E "Cancelled|insufficient|protection|BRK.B.*(SELL|BUY)|extended" "$DATA/live/trader.log" | tail -40 | cut -c1-300
           grep -c "Cancelled .*extended-hours order" "$DATA/live/trader.log"
