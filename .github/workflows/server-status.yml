@@ -16,7 +16,7 @@ jobs:
         run: |
           set +e
           ps -eo pid,lstart,args | grep -E "gunicorn" | grep -v grep | head -3
-          PY=$(ls /opt/algo-trader/app/.venv/bin/python 2>/dev/null || ls /opt/algo-trader/venv/bin/python 2>/dev/null || echo python3)
+          PY=/opt/algo-trader/env/bin/python
           echo "python: $PY"
           cd /opt/algo-trader/app && sudo -n -u algo true 2>/dev/null; $PY - <<'PY'
           import traceback
