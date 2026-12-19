@@ -1,7 +1,7 @@
 name: Server status
 
 # Runs ON the home server (self-hosted runner `algo-trader`), started by pushing to ops/server-status.
-# This one: why end-of-day backtests stopped, and what the P&L is built from
+# This one: the end-of-day backtest folders, running backtests, and the trader's night exits
 on:
   workflow_dispatch:
   push:
@@ -14,31 +14,13 @@ jobs:
     env:
       DATA: /var/lib/algo-trader/data
     steps:
-      - name: Live records
+      - name: Backtests
         run: |
-          ls -la "$DATA" "$DATA/live" | head -60
-          echo "--- status.json (no secrets in it)"; python3 -c "
-          import json; s=json.load(open('$DATA/live/status.json'))
-          for k,v in s.items():
-              t=json.dumps(v); print(k, ':', t[:600])
-          "
-          echo "--- performance.json"; head -c 3000 "$DATA/live/performance.json"; echo
-          echo "--- equity.csv"; head -3 "$DATA/live/equity.csv"; tail -5 "$DATA/live/equity.csv"; wc -l "$DATA/live/equity.csv"
-          python3 - <<'PY'
-          import csv, collections
-          rows = list(csv.reader(open("/var/lib/algo-trader/data/live/equity.csv")))[1:]
-          days = collections.OrderedDict()
-          for t, e in rows:
-              d = t[:10]
-              days.setdefault(d, [t, e, t, e]); days[d][2:] = [t, e]
-          for d, (t0, e0, t1, e1) in list(days.items())[-16:]:
-              print(d, t0[11:16], e0, "->", t1[11:16], e1)
-          PY
-          echo "--- trades.csv"; head -2 "$DATA/live/trades.csv"; tail -30 "$DATA/live/trades.csv"; wc -l "$DATA/live/trades.csv"
-          echo "--- positions.csv"; cat "$DATA/live/positions.csv" | head -20
-      - name: End-of-day backtests
+          ls -la --time-style=long-iso "$DATA/backtest" | tail -32
+          for d in 2026-12-09 2026-12-10 2026-12-11 2026-12-13 2026-12-14 2026-12-18; do echo "== $d"; ls -la --time-style=long-iso "$DATA/backtest/$d" 2>/dev/null | tail -6; tail -5 "$DATA/backtest/$d/trader.log" 2>/dev/null; done
+          echo "--- processes"; ps -eo pid,lstart,args | grep -E "algo_trader_app|_app " | grep -v grep
+          echo "--- dashboard jobs (from its HTTP)"; curl -s -m 10 http://localhost:8050/ -o /dev/null -w "%{http_code}\n"
+      - name: Trader's night exits
         run: |
-          ls -la --time-style=long-iso "$DATA/backtests" 2>/dev/null | tail -25 || ls "$DATA"
-          for d in $(ls -d "$DATA"/backtests/* 2>/dev/null | tail -6); do echo "$d"; ls -la --time-style=long-iso "$d" | head -8; done
-          echo "--- dashboard log"
-          sudo -n journalctl -u algo-trader-dashboard --since "10 days ago" --no-pager 2>/dev/null | grep -E "End-of-day|Weekly|Traceback|Error|error|failed|Weekend picks" | tail -60 || echo "no journal access"
+          grep -E "Cancelled|insufficient|protection|BRK.B.*(SELL|BUY)|extended" "$DATA/live/trader.log" | tail -40 | cut -c1-300
+          grep -c "Cancelled .*extended-hours order" "$DATA/live/trader.log"
